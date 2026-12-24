@@ -1,0 +1,12 @@
+{
+  "projectId": "marufappstore",
+  "appId": "1:551445594582:web:e0e625e0854dbceca62477",
+  "apiKey": "AIzaSyAZZEmXWG3-PlRZqavYnGFL0hwnx1y4Yg4",
+  "authDomain": "marufappstore.firebaseapp.com",
+  "firestoreDatabaseId": "ai-studio-dd1e83ff-02c8-444c-b58b-0180e9432272",
+  "storageBucket": "marufappstore.firebasestorage.app",
+  "messagingSenderId": "551445594582",
+  "measurementId": "",
+  "oAuthClientId": "551445594582-ja6lf26ht1ltii9t35p2iv6jvk7lusvh.apps.googleusercontent.com",
+  "recaptchaSiteKey": ""
+}

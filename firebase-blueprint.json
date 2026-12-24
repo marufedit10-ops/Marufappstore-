@@ -1,0 +1,441 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private user account profile and role metadata. Contains PII (email) restricted strictly to owner and admin.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "email": { "type": "string", "format": "email", "minLength": 3, "maxLength": 160 },
+        "role": { "type": "string", "enum": ["user", "developer", "admin"] },
+        "developerStatus": { "type": "string", "enum": ["none", "pending", "approved", "suspended"] },
+        "emailVerified": { "type": "boolean" },
+        "developerProfile": { "type": "object" },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "updatedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["uid", "displayName", "email", "role", "developerStatus", "emailVerified", "createdAt", "updatedAt"]
+    },
+    "AppListing": {
+      "title": "AppListing",
+      "description": "Published or moderated Android app listing referencing an authorized external HTTPS download source (no APK hosting).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "slug": { "type": "string", "minLength": 1, "maxLength": 80, "pattern": "^[a-z0-9\\-]+$" },
+        "packageName": { "type": "string", "minLength": 3, "maxLength": 140 },
+        "name": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "shortDescription": { "type": "string", "minLength": 10, "maxLength": 160 },
+        "fullDescription": { "type": "string", "maxLength": 3000 },
+        "categorySlug": { "type": "string", "minLength": 2, "maxLength": 40 },
+        "iconGlyph": { "type": "string", "minLength": 2, "maxLength": 40 },
+        "developerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "developerName": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "developerVerified": { "type": "boolean" },
+        "currentVersion": { "type": "object" },
+        "externalDownload": { "type": "object" },
+        "privacyPolicyUrl": { "type": "string", "maxLength": 1024 },
+        "status": { "type": "string", "enum": ["draft", "pending_review", "changes_requested", "published", "rejected", "suspended", "archived"] },
+        "featured": { "type": "boolean" },
+        "avgRating": { "type": "number" },
+        "ratingCount": { "type": "integer" },
+        "clickCount": { "type": "integer" },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "updatedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "slug", "packageName", "name", "shortDescription", "categorySlug", "developerId", "developerName", "currentVersion", "externalDownload", "status", "featured", "createdAt", "updatedAt"]
+    },
+    "DeveloperRecord": {
+      "title": "DeveloperRecord",
+      "description": "Openly registered developer studio profile, verification/restriction metadata, and private contact details (owner/admin only).",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "profilePictureUrl": { "type": "string", "maxLength": 1024 },
+        "bannerImageUrl": { "type": "string", "maxLength": 1024 },
+        "shortBio": { "type": "string", "minLength": 5, "maxLength": 200 },
+        "fullDescription": { "type": "string", "minLength": 10, "maxLength": 3000 },
+        "email": { "type": "string", "format": "email", "minLength": 3, "maxLength": 160 },
+        "websiteUrl": { "type": "string", "maxLength": 1024 },
+        "socialLinks": { "type": "object" },
+        "developerType": { "type": "string", "enum": ["individual", "organization"] },
+        "country": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "contactInfo": { "type": "string", "minLength": 3, "maxLength": 300 },
+        "status": { "type": "string", "enum": ["active", "suspended"] },
+        "submissionRestricted": { "type": "boolean" },
+        "restrictionReason": { "type": "string", "maxLength": 400 },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "updatedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["uid", "displayName", "shortBio", "fullDescription", "email", "developerType", "country", "contactInfo", "status", "submissionRestricted", "createdAt", "updatedAt"]
+    },
+    "AppSubmissionRecord": {
+      "title": "AppSubmissionRecord",
+      "description": "Submission, resubmission, and update review log per app version.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "appId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "appName": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "packageName": { "type": "string", "minLength": 3, "maxLength": 140 },
+        "developerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "developerName": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "submissionType": { "type": "string", "enum": ["initial", "resubmission", "update"] },
+        "versionName": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "versionCode": { "type": "integer" },
+        "externalUrl": { "type": "string", "minLength": 12, "maxLength": 1024 },
+        "status": { "type": "string", "enum": ["draft", "pending_review", "changes_requested", "approved", "rejected", "suspended", "restored"] },
+        "adminNote": { "type": "string", "maxLength": 600 },
+        "reviewedBy": { "type": "string", "maxLength": 120 },
+        "submittedAt": { "type": "string", "maxLength": 64 },
+        "reviewedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "appId", "appName", "packageName", "developerId", "developerName", "submissionType", "versionName", "versionCode", "externalUrl", "status", "submittedAt"]
+    },
+    "AppReview": {
+      "title": "AppReview",
+      "description": "User rating and review for an app listing (document ID equals reviewer uid).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "appId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "rating": { "type": "integer" },
+        "comment": { "type": "string", "minLength": 4, "maxLength": 600 },
+        "developerReply": { "type": "object" },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "updatedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "appId", "userId", "userName", "rating", "comment", "createdAt", "updatedAt"]
+    },
+    "WishlistItem": {
+      "title": "WishlistItem",
+      "description": "Private user bookmark referencing an app listing.",
+      "type": "object",
+      "properties": {
+        "appId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "slug": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "developerName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "categorySlug": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "iconGlyph": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "addedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["appId", "slug", "name", "developerName", "categorySlug", "iconGlyph", "addedAt"]
+    },
+    "DownloadLogEntry": {
+      "title": "DownloadLogEntry",
+      "description": "Audit record of outbound redirect click toward an authorized external download URL.",
+      "type": "object",
+      "properties": {
+        "appId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "appName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "appSlug": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "versionName": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "hostDomain": { "type": "string", "minLength": 3, "maxLength": 200 },
+        "userId": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["appId", "appName", "appSlug", "versionName", "hostDomain", "createdAt"]
+    },
+    "DeveloperApplication": {
+      "title": "DeveloperApplication",
+      "description": "Request from a verified user to become an approved publisher.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "applicantName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "studioName": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "officialWebsite": { "type": "string", "minLength": 10, "maxLength": 512, "pattern": "^https://[^\\s]+$" },
+        "contactEmail": { "type": "string", "format": "email", "minLength": 3, "maxLength": 160 },
+        "reason": { "type": "string", "minLength": 15, "maxLength": 1000 },
+        "status": { "type": "string", "enum": ["pending", "approved", "rejected"] },
+        "adminNote": { "type": "string", "maxLength": 400 },
+        "submittedAt": { "type": "string", "maxLength": 64 },
+        "reviewedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["uid", "applicantName", "studioName", "officialWebsite", "contactEmail", "reason", "status", "submittedAt"]
+    },
+    "AppReport": {
+      "title": "AppReport",
+      "description": "Broken link, unauthorized source, safety, or DMCA copyright report.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "appId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "appName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "appSlug": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "reporterId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "reporterName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "type": { "type": "string", "enum": ["broken_link", "unauthorized_link", "malware_suspicion", "fake_app", "copyright_dmca", "other"] },
+        "details": { "type": "string", "minLength": 8, "maxLength": 1000 },
+        "evidenceUrl": { "type": "string", "maxLength": 512 },
+        "status": { "type": "string", "enum": ["open", "investigating", "resolved", "dismissed"] },
+        "resolutionNote": { "type": "string", "maxLength": 400 },
+        "resolvedBy": { "type": "string", "maxLength": 80 },
+        "createdAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "appId", "appName", "appSlug", "reporterId", "reporterName", "type", "details", "status", "createdAt"]
+    },
+    "AuditLog": {
+      "title": "AuditLog",
+      "description": "Append-only immutable administrative audit trail.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "actorId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "actorName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "action": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "targetType": { "type": "string", "enum": ["app", "developer", "report", "settings", "user", "notification", "promotion"] },
+        "targetId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "summary": { "type": "string", "minLength": 2, "maxLength": 400 },
+        "createdAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "actorId", "actorName", "action", "targetType", "targetId", "summary", "createdAt"]
+    },
+    "PlatformSettings": {
+      "title": "PlatformSettings",
+      "description": "Publicly readable moderation, About, and discovery default settings updated solely by admins.",
+      "type": "object",
+      "properties": {
+        "blockedDomains": { "type": "array" },
+        "submissionsOpen": { "type": "boolean" },
+        "announcementBanner": { "type": "string", "maxLength": 240 },
+        "maintenanceMode": { "type": "boolean" },
+        "defaultTheme": { "type": "string", "enum": ["dark", "light"] },
+        "heroTitle": { "type": "string", "maxLength": 120 },
+        "heroSubtitle": { "type": "string", "maxLength": 240 },
+        "aboutIntro": { "type": "string", "maxLength": 600 },
+        "aboutMission": { "type": "string", "maxLength": 600 },
+        "supportEmail": { "type": "string", "maxLength": 120 },
+        "officialWebsite": { "type": "string", "maxLength": 256 },
+        "defaultSort": { "type": "string", "enum": ["popular", "rating", "recent"] },
+        "enablePersonalizedRecommendations": { "type": "boolean" },
+        "defaultReleaseNotifications": { "type": "boolean" }
+      },
+      "required": ["blockedDomains", "submissionsOpen", "announcementBanner"]
+    },
+    "PromotionPackage": {
+      "title": "PromotionPackage",
+      "description": "Admin-managed promotional pricing package with allowed placements and limits.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "name": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "description": { "type": "string", "maxLength": 500 },
+        "price": { "type": "number" },
+        "currency": { "type": "string", "minLength": 3, "maxLength": 10 },
+        "durationDays": { "type": "integer" },
+        "allowedPlacements": { "type": "array" },
+        "maxActiveCampaigns": { "type": "integer" },
+        "maxImpressionsPerCampaign": { "type": "integer" },
+        "active": { "type": "boolean" },
+        "sortOrder": { "type": "integer" },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "updatedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "name", "description", "price", "currency", "durationDays", "allowedPlacements", "maxActiveCampaigns", "maxImpressionsPerCampaign", "active", "sortOrder", "createdAt", "updatedAt"]
+    },
+    "PromotionPlacement": {
+      "title": "PromotionPlacement",
+      "description": "Admin-controlled visibility and slot limit configuration per storefront placement.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "enum": ["home_featured", "suggested_for_you", "search_sponsored", "category_featured", "home_banner", "spotlight"] },
+        "label": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "description": { "type": "string", "maxLength": 300 },
+        "enabled": { "type": "boolean" },
+        "maxSlots": { "type": "integer" },
+        "updatedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "label", "description", "enabled", "maxSlots", "updatedAt"]
+    },
+    "PromotionSettings": {
+      "title": "PromotionSettings",
+      "description": "Global promotion settings and manual payment methods configured by admins.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "promotionsEnabled": { "type": "boolean" },
+        "currency": { "type": "string", "minLength": 3, "maxLength": 10 },
+        "defaultInstructions": { "type": "string", "maxLength": 800 },
+        "requireManualApproval": { "type": "boolean" },
+        "maxCampaignsPerDeveloper": { "type": "integer" },
+        "paymentMethods": { "type": "array" },
+        "updatedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "promotionsEnabled", "currency", "defaultInstructions", "requireManualApproval", "maxCampaignsPerDeveloper", "paymentMethods", "updatedAt"]
+    },
+    "PromotionCampaign": {
+      "title": "PromotionCampaign",
+      "description": "Paid promotion campaign linked to a developer's published app.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "appId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "appSlug": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "appName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "appIconGlyph": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "categorySlug": { "type": "string", "minLength": 2, "maxLength": 40 },
+        "developerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "developerName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "packageId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "packageName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "placement": { "type": "string", "enum": ["home_featured", "suggested_for_you", "search_sponsored", "category_featured", "home_banner", "spotlight"] },
+        "price": { "type": "number" },
+        "currency": { "type": "string", "minLength": 3, "maxLength": 10 },
+        "durationDays": { "type": "integer" },
+        "startAt": { "type": "string", "maxLength": 64 },
+        "endAt": { "type": "string", "maxLength": 64 },
+        "status": { "type": "string", "enum": ["draft", "pending_payment", "payment_submitted", "payment_verified", "pending_approval", "approved", "active", "paused", "rejected", "completed", "cancelled"] },
+        "paymentStatus": { "type": "string", "enum": ["unpaid", "pending", "submitted", "verified", "rejected", "refund_pending", "refunded", "needs_info"] },
+        "adminApproved": { "type": "boolean" },
+        "impressions": { "type": "integer" },
+        "uniqueImpressions": { "type": "integer" },
+        "clicks": { "type": "integer" },
+        "uniqueClicks": { "type": "integer" },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "updatedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "appId", "appSlug", "appName", "appIconGlyph", "categorySlug", "developerId", "developerName", "packageId", "packageName", "placement", "price", "currency", "durationDays", "startAt", "endAt", "status", "paymentStatus", "adminApproved", "impressions", "uniqueImpressions", "clicks", "uniqueClicks", "createdAt", "updatedAt"]
+    },
+    "PaymentMethodRecord": {
+      "title": "PaymentMethodRecord",
+      "description": "Admin-managed dynamic promotion payment gateway/channel configuration.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "name": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "methodKey": { "type": "string", "minLength": 2, "maxLength": 40, "description": "Preset gateway key (bkash, nagad, rocket) or admin-defined custom gateway name." },
+        "logoUrl": { "type": "string", "maxLength": 1024 },
+        "accountNumber": { "type": "string", "minLength": 3, "maxLength": 120 },
+        "accountType": { "type": "string", "minLength": 2, "maxLength": 40, "description": "Preset account type (personal, merchant) or admin-defined custom type name." },
+        "instructions": { "type": "string", "maxLength": 600 },
+        "supportedPaymentType": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "active": { "type": "boolean" },
+        "displayOrder": { "type": "integer" },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "updatedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "name", "methodKey", "accountNumber", "accountType", "instructions", "supportedPaymentType", "active", "displayOrder", "createdAt", "updatedAt"]
+    },
+    "PromotionPayment": {
+      "title": "PromotionPayment",
+      "description": "Manual payment proof submitted by developer and verified exclusively by admin.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "campaignId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "appId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "appName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "developerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "developerName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "packageId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "packageName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "paymentMethodId": { "type": "string", "maxLength": 128 },
+        "paymentMethod": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "transactionId": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "amount": { "type": "number" },
+        "currency": { "type": "string", "minLength": 3, "maxLength": 10 },
+        "status": { "type": "string", "enum": ["pending", "submitted", "verified", "rejected", "refund_pending", "refunded", "needs_info"] },
+        "rejectionReason": { "type": "string", "maxLength": 400 },
+        "submittedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "campaignId", "appId", "appName", "developerId", "developerName", "packageId", "packageName", "paymentMethod", "transactionId", "amount", "currency", "status", "submittedAt"]
+    },
+    "PromotionEvent": {
+      "title": "PromotionEvent",
+      "description": "Append-only deduplicated impression and outbound sponsored click analytics event.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "campaignId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "appId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "placement": { "type": "string", "enum": ["home_featured", "suggested_for_you", "search_sponsored", "category_featured", "home_banner", "spotlight"] },
+        "eventType": { "type": "string", "enum": ["impression", "click"] },
+        "visitorHash": { "type": "string", "minLength": 4, "maxLength": 128 },
+        "isUnique": { "type": "boolean" },
+        "userId": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "campaignId", "appId", "placement", "eventType", "visitorHash", "isUnique", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{uid}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private user account profiles and roles (owner/admin read only)."
+    },
+    "/apps/{appId}": {
+      "schema": { "$ref": "#/entities/AppListing" },
+      "description": "App catalog metadata with external HTTPS download URLs (no APK binaries)."
+    },
+    "/apps/{appId}/reviews/{userId}": {
+      "schema": { "$ref": "#/entities/AppReview" },
+      "description": "One rating/review per user per app."
+    },
+    "/wishlists/{userId}/items/{appId}": {
+      "schema": { "$ref": "#/entities/WishlistItem" },
+      "description": "Private per-user saved app bookmarks."
+    },
+    "/downloadLogs/{logId}": {
+      "schema": { "$ref": "#/entities/DownloadLogEntry" },
+      "description": "Outbound download redirect logs."
+    },
+    "/developerApplications/{uid}": {
+      "schema": { "$ref": "#/entities/DeveloperApplication" },
+      "description": "Publisher verification requests."
+    },
+    "/reports/{reportId}": {
+      "schema": { "$ref": "#/entities/AppReport" },
+      "description": "Broken link, fake app, safety, and DMCA takedown reports."
+    },
+    "/auditLogs/{logId}": {
+      "schema": { "$ref": "#/entities/AuditLog" },
+      "description": "Immutable append-only admin moderation logs."
+    },
+    "/platformSettings/{docId}": {
+      "schema": { "$ref": "#/entities/PlatformSettings" },
+      "description": "Global moderation settings document."
+    },
+    "/promotion_packages/{packageId}": {
+      "schema": { "$ref": "#/entities/PromotionPackage" },
+      "description": "Admin-managed dynamic promotion packages."
+    },
+    "/promotion_placements/{placementId}": {
+      "schema": { "$ref": "#/entities/PromotionPlacement" },
+      "description": "Placement availability and slot count settings."
+    },
+    "/promotion_settings/{docId}": {
+      "schema": { "$ref": "#/entities/PromotionSettings" },
+      "description": "Promotion system configuration and manual payment instructions."
+    },
+    "/promotion_campaigns/{campaignId}": {
+      "schema": { "$ref": "#/entities/PromotionCampaign" },
+      "description": "Sponsored promotion campaigns bound to verified developers and published apps."
+    },
+    "/promotion_payments/{paymentId}": {
+      "schema": { "$ref": "#/entities/PromotionPayment" },
+      "description": "Manual payment proof records verified solely by admins."
+    },
+    "/developers/{uid}": {
+      "schema": { "$ref": "#/entities/DeveloperRecord" },
+      "description": "Registered developer studio profiles, restrictions, and contact metadata (owner/admin only)."
+    },
+    "/app_submissions/{submissionId}": {
+      "schema": { "$ref": "#/entities/AppSubmissionRecord" },
+      "description": "Chronological submission, resubmission, and update review audit trail per app."
+    },
+    "/payment_methods/{methodId}": {
+      "schema": { "$ref": "#/entities/PaymentMethodRecord" },
+      "description": "Dynamic promotion payment channels configured and ordered by platform admins."
+    },
+    "/promotion_events/{eventId}": {
+      "schema": { "$ref": "#/entities/PromotionEvent" },
+      "description": "Append-only impression and sponsored click analytics events."
+    }
+  }
+}

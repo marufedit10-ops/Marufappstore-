@@ -1,0 +1,6 @@
+{
+  "name": "MARUF APP STORE",
+  "description": "Curated Android app discovery and authorized external APK download link platform with Developer and Admin moderation consoles.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
