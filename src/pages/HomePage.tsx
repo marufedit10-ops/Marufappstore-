@@ -60,15 +60,15 @@ export function HomePage() {
   );
 
   return (
-    <div className="max-w-[1200px] mx-auto px-4 sm:px-6 pt-4 sm:pt-7 space-y-8 sm:space-y-10 page-enter">
+    <div className="max-w-[1200px] mx-auto px-3.5 sm:px-6 pt-3 sm:pt-7 space-y-5 sm:space-y-10 page-enter">
       {settings.announcementBanner && (
-        <div className="glass-subtle rounded-2xl px-4 py-3 text-xs sm:text-sm text-[#F4CF6A] text-center">
+        <div className="glass-subtle rounded-xl sm:rounded-2xl px-3.5 py-2 sm:px-4 sm:py-3 text-[11px] sm:text-sm text-[#F4CF6A] text-center">
           {settings.announcementBanner}
         </div>
       )}
 
-      {/* Original MARUF APP STORE Hero Banner — Obsidian glass + sculpted 3D golden M cube */}
-      <section className="maruf-hero-surface relative rounded-[28px] overflow-hidden px-6 py-7 sm:px-10 sm:py-10 lg:px-12 lg:py-12">
+      {/* Original MARUF APP STORE Hero Banner — Compact side-by-side on mobile, expansive on desktop */}
+      <section className="maruf-hero-surface relative rounded-[20px] sm:rounded-[28px] overflow-hidden px-4 py-4 sm:px-10 sm:py-10 lg:px-12 lg:py-12">
         {/* Diagonal smoked-glass light planes */}
         <div
           aria-hidden="true"
@@ -79,34 +79,34 @@ export function HomePage() {
           className="pointer-events-none absolute -bottom-28 right-1/4 w-[48%] h-[140%] -rotate-[18deg] bg-gradient-to-t from-[#D9A438]/[0.09] via-transparent to-transparent"
         />
 
-        <div className="relative z-10 flex flex-col-reverse sm:flex-row items-center justify-between gap-5 sm:gap-8">
-          <div className="w-full sm:max-w-lg space-y-3 sm:space-y-4 text-left">
-            <h1 className="font-display text-[clamp(1.75rem,4vw,3rem)] font-bold leading-[1.08] tracking-tight text-[#F7F7FA]">
+        <div className="relative z-10 flex flex-row items-center justify-between gap-3 sm:gap-8">
+          <div className="min-w-0 flex-1 sm:max-w-lg space-y-1.5 sm:space-y-4 text-left">
+            <h1 className="font-display text-[1.18rem] sm:text-[clamp(1.75rem,4vw,3rem)] font-bold leading-[1.12] sm:leading-[1.08] tracking-tight text-[#F7F7FA]">
               <span className="block font-semibold text-[#F7F7FA]/95">Welcome to</span>
               <span className="block gold-text-gradient mt-0.5">MARUF APP STORE</span>
             </h1>
-            <p className="text-sm sm:text-[15px] text-[#A8A8B3] leading-relaxed max-w-md">
+            <p className="text-[11px] sm:text-[15px] text-[#A8A8B3] leading-snug sm:leading-relaxed max-w-md line-clamp-2 sm:line-clamp-none">
               {settings.heroSubtitle ||
                 'Discover your favorite Android apps & games with direct verified external sources.'}
             </p>
-            <div className="pt-2 flex flex-wrap items-center gap-3">
+            <div className="pt-1.5 sm:pt-2 flex flex-wrap items-center gap-2 sm:gap-3">
               <Link
                 to="/explore"
-                className="gold-outline-button inline-flex items-center gap-2 px-5 py-2.5 rounded-full text-xs sm:text-sm font-semibold whitespace-nowrap"
+                className="gold-outline-button inline-flex items-center gap-1.5 sm:gap-2 px-3.5 py-1.5 sm:px-5 sm:py-2.5 rounded-full text-[11px] sm:text-sm font-semibold whitespace-nowrap"
               >
                 <span>Explore Now</span>
-                <ArrowRight className="w-4 h-4" />
+                <ArrowRight className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
               </Link>
               <Link
                 to="/search"
-                className="text-xs sm:text-sm font-medium text-[#A8A8B3] hover:text-[#F4CF6A] px-2 py-2 transition-colors whitespace-nowrap"
+                className="text-[11px] sm:text-sm font-medium text-[#A8A8B3] hover:text-[#F4CF6A] px-1.5 py-1.5 sm:px-2 sm:py-2 transition-colors whitespace-nowrap"
               >
-                Search Directory
+                Search
               </Link>
             </div>
           </div>
 
-          <div className="shrink-0 -my-2 sm:my-0">
+          <div className="shrink-0">
             <MarufCubeSculpture />
           </div>
         </div>
@@ -116,43 +116,43 @@ export function HomePage() {
       <SponsoredSection placement="home_banner" variant="banner" />
 
       {/* Popular Categories — Signature circular 3D glossy liquid-glass orbs */}
-      <section className="space-y-4">
-        <div className="flex items-center justify-between gap-4">
-          <h2 className="font-display text-lg sm:text-xl font-semibold text-[#F7F7FA] inline-flex items-center gap-2">
-            <Flame className="w-5 h-5 text-[#F4CF6A] fill-[#F4CF6A]/25" aria-hidden="true" />
+      <section className="space-y-3 sm:space-y-4">
+        <div className="flex items-center justify-between gap-3">
+          <h2 className="font-display text-[15px] sm:text-xl font-semibold text-[#F7F7FA] inline-flex items-center gap-1.5 sm:gap-2">
+            <Flame className="w-4 h-4 sm:w-5 sm:h-5 text-[#F4CF6A] fill-[#F4CF6A]/25" aria-hidden="true" />
             <span>Popular Categories</span>
           </h2>
           <Link
             to="/explore"
-            className="inline-flex items-center gap-1 text-xs sm:text-sm font-medium text-[#F4CF6A] hover:underline whitespace-nowrap shrink-0"
+            className="inline-flex items-center gap-1 text-[11px] sm:text-sm font-medium text-[#F4CF6A] hover:underline whitespace-nowrap shrink-0"
           >
             <span>See All</span>
-            <ArrowRight className="w-3.5 h-3.5" />
+            <ArrowRight className="w-3 h-3 sm:w-3.5 sm:h-3.5" />
           </Link>
         </div>
 
-        <div className="grid grid-cols-4 gap-3 sm:gap-5 max-w-2xl lg:max-w-3xl">
+        <div className="grid grid-cols-4 gap-2 sm:gap-5 max-w-2xl lg:max-w-3xl">
           {POPULAR_ORBS.map((orb) => {
             const Icon = orb.icon;
             return (
               <Link
                 key={orb.label}
                 to={orb.to}
-                className="group flex flex-col items-center gap-2.5 text-center"
+                className="group flex flex-col items-center gap-1.5 sm:gap-2.5 text-center"
               >
                 <div
-                  className={`w-[68px] h-[68px] sm:w-[82px] sm:h-[82px] rounded-full flex items-center justify-center border transition-all duration-200 group-hover:-translate-y-1 ${
+                  className={`w-[54px] h-[54px] sm:w-[82px] sm:h-[82px] rounded-full flex items-center justify-center border transition-all duration-200 group-hover:-translate-y-1 ${
                     orb.gold ? 'maruf-orb-gold' : 'maruf-orb'
                   }`}
                 >
                   <Icon
-                    className={`w-7 h-7 sm:w-8 sm:h-8 transition-transform duration-200 group-hover:scale-105 ${
+                    className={`w-5 h-5 sm:w-8 sm:h-8 transition-transform duration-200 group-hover:scale-105 ${
                       orb.gold ? 'text-[#F4CF6A] fill-[#F4CF6A]/20' : 'text-[#F7F7FA]'
                     }`}
                     strokeWidth={1.7}
                   />
                 </div>
-                <span className="text-xs sm:text-sm font-medium text-[#F7F7FA] group-hover:text-[#F4CF6A] transition-colors">
+                <span className="text-[11px] sm:text-sm font-medium text-[#F7F7FA] group-hover:text-[#F4CF6A] transition-colors">
                   {orb.label}
                 </span>
               </Link>
@@ -162,24 +162,24 @@ export function HomePage() {
       </section>
 
       {/* Hot Picks — Wide glossy obsidian showcase strip card(s) with circular gold download button */}
-      <section className="space-y-4">
-        <div className="flex items-center justify-between gap-4">
-          <h2 className="font-display text-lg sm:text-xl font-semibold text-[#F7F7FA] inline-flex items-center gap-2">
-            <Flame className="w-5 h-5 text-[#F4CF6A] fill-[#F4CF6A]/25" aria-hidden="true" />
+      <section className="space-y-3 sm:space-y-4">
+        <div className="flex items-center justify-between gap-3">
+          <h2 className="font-display text-[15px] sm:text-xl font-semibold text-[#F7F7FA] inline-flex items-center gap-1.5 sm:gap-2">
+            <Flame className="w-4 h-4 sm:w-5 sm:h-5 text-[#F4CF6A] fill-[#F4CF6A]/25" aria-hidden="true" />
             <span>Hot Picks</span>
           </h2>
           <Link
             to="/search?sort=popular"
-            className="inline-flex items-center gap-1 text-xs sm:text-sm font-medium text-[#F4CF6A] hover:underline whitespace-nowrap shrink-0"
+            className="inline-flex items-center gap-1 text-[11px] sm:text-sm font-medium text-[#F4CF6A] hover:underline whitespace-nowrap shrink-0"
           >
             <span>See All</span>
-            <ArrowRight className="w-3.5 h-3.5" />
+            <ArrowRight className="w-3 h-3 sm:w-3.5 sm:h-3.5" />
           </Link>
         </div>
 
         {hotPicks.length > 0 ? (
           <div
-            className={`grid gap-4 ${
+            className={`grid gap-2.5 sm:gap-4 ${
               hotPicks.length === 1 ? 'grid-cols-1 max-w-3xl' : 'grid-cols-1 md:grid-cols-2'
             }`}
           >
@@ -194,11 +194,11 @@ export function HomePage() {
               return (
                 <div
                   key={app.id}
-                  className="group glass-panel glass-panel-hover rounded-[24px] p-3 sm:p-4 flex items-center gap-3 sm:gap-4"
+                  className="group glass-panel glass-panel-hover rounded-[18px] sm:rounded-[24px] p-2.5 sm:p-4 flex items-center gap-2.5 sm:gap-4"
                 >
                   <Link
                     to={`/apps/${app.slug}`}
-                    className="relative w-[68px] h-[68px] sm:w-[92px] sm:h-[92px] rounded-[16px] sm:rounded-[18px] overflow-hidden shrink-0 border border-white/12 bg-[#141418] shadow-[0_10px_24px_-12px_rgba(0,0,0,0.85)]"
+                    className="relative w-[56px] h-[56px] sm:w-[92px] sm:h-[92px] rounded-[13px] sm:rounded-[18px] overflow-hidden shrink-0 border border-white/12 bg-[#141418] shadow-[0_10px_24px_-12px_rgba(0,0,0,0.85)]"
                   >
                     {artwork ? (
                       <SmartMediaImage
@@ -220,9 +220,9 @@ export function HomePage() {
                     )}
                   </Link>
 
-                  <Link to={`/apps/${app.slug}`} className="min-w-0 flex-1 space-y-1">
+                  <Link to={`/apps/${app.slug}`} className="min-w-0 flex-1 space-y-0.5 sm:space-y-1">
                     <div className="flex items-center gap-1.5">
-                      <h3 className="font-display text-[14px] sm:text-base font-semibold text-[#F7F7FA] group-hover:text-[#F4CF6A] transition-colors truncate">
+                      <h3 className="font-display text-[13px] sm:text-base font-semibold text-[#F7F7FA] group-hover:text-[#F4CF6A] transition-colors truncate">
                         {app.name}
                       </h3>
                       {app.developerVerified && (
@@ -232,15 +232,15 @@ export function HomePage() {
                         />
                       )}
                     </div>
-                    <p className="text-xs text-[#A8A8B3] truncate">
+                    <p className="text-[11px] sm:text-xs text-[#A8A8B3] truncate">
                       {meta.name} · {app.developerName}
                     </p>
-                    <div className="flex items-center gap-3 text-xs text-[#F7F7FA] pt-0.5 tabular-nums">
+                    <div className="flex items-center gap-2.5 sm:gap-3 text-[11px] sm:text-xs text-[#F7F7FA] pt-0.5 tabular-nums">
                       <span className="inline-flex items-center gap-1 font-medium">
-                        <Star className="w-3.5 h-3.5 text-[#F4CF6A] fill-[#F4CF6A]" aria-hidden="true" />
+                        <Star className="w-3 h-3 sm:w-3.5 sm:h-3.5 text-[#F4CF6A] fill-[#F4CF6A]" aria-hidden="true" />
                         <span>{app.avgRating > 0 ? app.avgRating.toFixed(1) : 'New'}</span>
                       </span>
-                      <span className="text-[#A8A8B3] font-mono text-[11px]">
+                      <span className="text-[#A8A8B3] font-mono text-[10px] sm:text-[11px]">
                         {showSize ? app.currentVersion.fileSizeLabel : `v${app.currentVersion.versionName}`}
                       </span>
                     </div>
@@ -249,18 +249,18 @@ export function HomePage() {
                   <Link
                     to={`/go/${app.slug}`}
                     aria-label={`Download ${app.name}`}
-                    className="w-10 h-10 sm:w-12 sm:h-12 rounded-full border-2 border-[#F4CF6A]/75 bg-[#D9A438]/10 text-[#F4CF6A] hover:bg-[#F4CF6A] hover:text-[#09090B] transition-all flex items-center justify-center shrink-0 shadow-[0_0_20px_-6px_rgba(244,207,106,0.5)]"
+                    className="w-9 h-9 sm:w-12 sm:h-12 rounded-full border-2 border-[#F4CF6A]/75 bg-[#D9A438]/10 text-[#F4CF6A] hover:bg-[#F4CF6A] hover:text-[#09090B] transition-all flex items-center justify-center shrink-0 shadow-[0_0_20px_-6px_rgba(244,207,106,0.5)]"
                   >
-                    <Download className="w-4.5 h-4.5 sm:w-5 sm:h-5" strokeWidth={2.2} />
+                    <Download className="w-4 h-4 sm:w-5 sm:h-5" strokeWidth={2.2} />
                   </Link>
                 </div>
               );
             })}
           </div>
         ) : (
-          <div className="glass-panel rounded-[24px] p-8 text-center space-y-2">
-            <p className="text-sm font-medium text-[#F7F7FA]">No published apps yet</p>
-            <p className="text-xs text-[#A8A8B3]">
+          <div className="glass-panel rounded-[20px] sm:rounded-[24px] p-6 sm:p-8 text-center space-y-1.5 sm:space-y-2">
+            <p className="text-xs sm:text-sm font-medium text-[#F7F7FA]">No published apps yet</p>
+            <p className="text-[11px] sm:text-xs text-[#A8A8B3]">
               Approved external app links will appear in Hot Picks as soon as they are published.
             </p>
           </div>

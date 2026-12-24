@@ -73,20 +73,20 @@ export function AppIconTile({
   const Icon = GLYPH_MAP[glyph as keyof typeof GLYPH_MAP] || Layers;
   const dims =
     size === 'sm'
-      ? 'w-11 h-11 rounded-[12px]'
+      ? 'w-9 h-9 sm:w-11 sm:h-11 rounded-[10px] sm:rounded-[12px]'
       : size === 'lg'
-        ? 'w-16 h-16 rounded-[18px]'
+        ? 'w-12 h-12 sm:w-16 sm:h-16 rounded-[14px] sm:rounded-[18px]'
         : size === 'xl'
-          ? 'w-20 h-20 sm:w-[88px] sm:h-[88px] rounded-[22px]'
-          : 'w-[54px] h-[54px] rounded-[15px]';
+          ? 'w-16 h-16 sm:w-[88px] sm:h-[88px] rounded-[16px] sm:rounded-[22px]'
+          : 'w-11 h-11 sm:w-[54px] sm:h-[54px] rounded-[12px] sm:rounded-[15px]';
   const iconDims =
     size === 'sm'
-      ? 'w-5 h-5'
+      ? 'w-4 h-4 sm:w-5 sm:h-5'
       : size === 'lg'
-        ? 'w-7 h-7'
+        ? 'w-5.5 h-5.5 sm:w-7 sm:h-7'
         : size === 'xl'
-          ? 'w-9 h-9'
-          : 'w-6 h-6';
+          ? 'w-7 h-7 sm:w-9 sm:h-9'
+          : 'w-5 h-5 sm:w-6 sm:h-6';
 
   const frameBorder = goldAccent
     ? 'border-[#C9A962]/35 shadow-[0_8px_24px_-12px_rgba(201,169,98,0.45),inset_0_1px_0_rgba(255,255,255,0.26)]'

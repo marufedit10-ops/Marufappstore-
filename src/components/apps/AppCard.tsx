@@ -56,8 +56,8 @@ export function AppCard({ app, showImage = false }: AppCardProps) {
         </Link>
       )}
 
-      <div className="p-4 sm:p-5 flex flex-col flex-1 gap-3.5">
-        <div className="flex items-start gap-3">
+      <div className="p-3 sm:p-5 flex flex-col flex-1 gap-2.5 sm:gap-3.5">
+        <div className="flex items-start gap-2.5 sm:gap-3">
           <Link to={`/apps/${app.slug}`} className="shrink-0">
             <AppIconTile
               glyph={app.iconGlyph}
@@ -69,19 +69,19 @@ export function AppCard({ app, showImage = false }: AppCardProps) {
           </Link>
           <Link to={`/apps/${app.slug}`} className="min-w-0 flex-1">
             <div className="flex items-center gap-1.5">
-              <h3 className="text-[15px] font-semibold text-[#F5F5F7] truncate group-hover:text-[#DFC27D] transition-colors">
+              <h3 className="text-[13.5px] sm:text-[15px] font-semibold text-[#F5F5F7] truncate group-hover:text-[#DFC27D] transition-colors">
                 {app.name}
               </h3>
               {app.developerVerified && (
                 <ShieldCheck className="w-3.5 h-3.5 text-[#C9A962] shrink-0" aria-label="Verified publisher" />
               )}
             </div>
-            <p className="text-xs text-[#A1A1AA] truncate mt-0.5">{app.developerName}</p>
-            <p className="text-[11px] text-[#71717A] truncate mt-0.5">{categoryName}</p>
+            <p className="text-[11px] sm:text-xs text-[#A1A1AA] truncate mt-0.5">{app.developerName}</p>
+            <p className="text-[10.5px] sm:text-[11px] text-[#71717A] truncate mt-0.5">{categoryName}</p>
           </Link>
           <Link
             to={`/go/${app.slug}`}
-            className="px-3.5 py-1.5 rounded-full gold-button text-[11px] font-semibold whitespace-nowrap shrink-0 inline-flex items-center gap-1 mt-0.5"
+            className="px-2.5 py-1 sm:px-3.5 sm:py-1.5 rounded-full gold-button text-[10.5px] sm:text-[11px] font-semibold whitespace-nowrap shrink-0 inline-flex items-center gap-1 mt-0.5"
           >
             <Download className="w-3 h-3" />
             <span>Get</span>
@@ -90,12 +90,12 @@ export function AppCard({ app, showImage = false }: AppCardProps) {
 
         <Link
           to={`/apps/${app.slug}`}
-          className="text-xs sm:text-sm text-[#A1A1AA] leading-relaxed line-clamp-2 flex-1"
+          className="text-[11.5px] sm:text-sm text-[#A1A1AA] leading-relaxed line-clamp-2 flex-1"
         >
           {app.shortDescription}
         </Link>
 
-        <div className="pt-3 border-t border-white/[0.07] flex items-center justify-between gap-2 text-xs text-[#A1A1AA] tabular-nums">
+        <div className="pt-2.5 sm:pt-3 border-t border-white/[0.07] flex items-center justify-between gap-2 text-[11px] sm:text-xs text-[#A1A1AA] tabular-nums">
           <div className="flex items-center gap-2 min-w-0 truncate">
             <span className="font-mono text-[#F5F5F7]/85">v{app.currentVersion.versionName}</span>
             {showSize && (

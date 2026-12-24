@@ -71,37 +71,39 @@ export function AccountPage() {
 
   if (!user) {
     return (
-      <div className="max-w-[680px] mx-auto px-4 sm:px-6 pt-8 sm:pt-12 space-y-6 page-enter">
-        <section className="maruf-hero-surface rounded-[28px] p-7 sm:p-10 text-center space-y-5 relative overflow-hidden">
-          <div className="flex flex-col items-center gap-3">
-            <MarufLogoMark size={78} className="drop-shadow-[0_0_28px_rgba(244,207,106,0.55)]" />
-            <h1 className="font-display text-2xl sm:text-3xl font-bold text-[#F7F7FA]">
+      <div className="max-w-[680px] mx-auto px-3.5 sm:px-6 pt-4 sm:pt-12 space-y-4 sm:space-y-6 page-enter">
+        <section className="maruf-hero-surface rounded-[20px] sm:rounded-[28px] p-5 sm:p-10 text-center space-y-3.5 sm:space-y-5 relative overflow-hidden">
+          <div className="flex flex-col items-center gap-2 sm:gap-3">
+            <span className="scale-[0.76] sm:scale-100 -my-2 sm:my-0 inline-flex">
+              <MarufLogoMark size={78} className="drop-shadow-[0_0_28px_rgba(244,207,106,0.55)]" />
+            </span>
+            <h1 className="font-display text-lg sm:text-3xl font-bold text-[#F7F7FA]">
               Welcome to MARUF
             </h1>
-            <p className="text-sm text-[#A8A8B3] max-w-md mx-auto">
+            <p className="text-xs sm:text-sm text-[#A8A8B3] max-w-md mx-auto leading-snug sm:leading-normal">
               Sign in to access your saved apps, external download history, reviews, and developer verification status.
             </p>
           </div>
           <Link
             to="/auth"
-            className="gold-button inline-flex px-7 py-3 rounded-full text-sm font-bold"
+            className="gold-button inline-flex px-5 py-2.5 sm:px-7 sm:py-3 rounded-full text-xs sm:text-sm font-bold"
           >
             Sign In / Create Account
           </Link>
         </section>
 
-        <div className="glass-panel rounded-[26px] px-4 sm:px-6 py-2 divide-y divide-white/[0.08]">
+        <div className="glass-panel rounded-[20px] sm:rounded-[26px] px-3.5 sm:px-6 py-1 sm:py-2 divide-y divide-white/[0.08]">
           <button
             type="button"
             onClick={toggleTheme}
-            className="w-full py-4 flex items-center gap-3.5 text-left hover:text-[#F4CF6A] transition-colors"
+            className="w-full py-3 sm:py-4 flex items-center gap-3 sm:gap-3.5 text-left hover:text-[#F4CF6A] transition-colors"
           >
             {theme === 'dark' ? (
-              <Sun className="w-5 h-5 text-[#F4CF6A] shrink-0" />
+              <Sun className="w-4.5 h-4.5 sm:w-5 sm:h-5 text-[#F4CF6A] shrink-0" />
             ) : (
-              <Moon className="w-5 h-5 text-[#F4CF6A] shrink-0" />
+              <Moon className="w-4.5 h-4.5 sm:w-5 sm:h-5 text-[#F4CF6A] shrink-0" />
             )}
-            <span className="text-sm font-medium text-[#F7F7FA] flex-1">
+            <span className="text-[13px] sm:text-sm font-medium text-[#F7F7FA] flex-1">
               Switch to {theme === 'dark' ? 'Light' : 'Dark'} Theme
             </span>
             <ArrowRight className="w-4 h-4 text-[#A8A8B3]" />
@@ -109,10 +111,10 @@ export function AccountPage() {
 
           <Link
             to="/developer"
-            className="w-full py-4 flex items-center gap-3.5 hover:text-[#F4CF6A] transition-colors"
+            className="w-full py-3 sm:py-4 flex items-center gap-3 sm:gap-3.5 hover:text-[#F4CF6A] transition-colors"
           >
-            <Code2 className="w-5 h-5 text-[#F4CF6A] shrink-0" />
-            <span className="text-sm font-medium text-[#F7F7FA] flex-1">
+            <Code2 className="w-4.5 h-4.5 sm:w-5 sm:h-5 text-[#F4CF6A] shrink-0" />
+            <span className="text-[13px] sm:text-sm font-medium text-[#F7F7FA] flex-1">
               Developer Console
             </span>
             <ArrowRight className="w-4 h-4 text-[#A8A8B3]" />
@@ -122,10 +124,10 @@ export function AccountPage() {
             type="button"
             aria-expanded={guestSettingsOpen}
             onClick={() => setGuestSettingsOpen((v) => !v)}
-            className="w-full py-4 flex items-center gap-3.5 text-left hover:text-[#F4CF6A] transition-colors"
+            className="w-full py-3 sm:py-4 flex items-center gap-3 sm:gap-3.5 text-left hover:text-[#F4CF6A] transition-colors"
           >
-            <Settings className="w-5 h-5 text-[#F4CF6A] shrink-0" />
-            <span className="text-sm font-medium text-[#F7F7FA] flex-1">
+            <Settings className="w-4.5 h-4.5 sm:w-5 sm:h-5 text-[#F4CF6A] shrink-0" />
+            <span className="text-[13px] sm:text-sm font-medium text-[#F7F7FA] flex-1">
               Settings
             </span>
             <ArrowRight
@@ -137,10 +139,10 @@ export function AccountPage() {
 
           <Link
             to="/policy"
-            className="w-full py-4 flex items-center gap-3.5 hover:text-[#F4CF6A] transition-colors"
+            className="w-full py-3 sm:py-4 flex items-center gap-3 sm:gap-3.5 hover:text-[#F4CF6A] transition-colors"
           >
-            <HelpCircle className="w-5 h-5 text-[#F4CF6A] shrink-0" />
-            <span className="text-sm font-medium text-[#F7F7FA] flex-1">
+            <HelpCircle className="w-4.5 h-4.5 sm:w-5 sm:h-5 text-[#F4CF6A] shrink-0" />
+            <span className="text-[13px] sm:text-sm font-medium text-[#F7F7FA] flex-1">
               Help & Support
             </span>
             <ArrowRight className="w-4 h-4 text-[#A8A8B3]" />
@@ -181,38 +183,38 @@ export function AccountPage() {
         : 'MEMBER';
 
   return (
-    <div className="max-w-[760px] mx-auto px-4 sm:px-6 pt-5 sm:pt-8 space-y-6 page-enter">
+    <div className="max-w-[760px] mx-auto px-3.5 sm:px-6 pt-3 sm:pt-8 space-y-4 sm:space-y-6 page-enter">
       {/* Centered Glowing Gold-Ring Profile Hero matching Panel 5 */}
-      <section className="relative pt-2 pb-2 text-center space-y-4">
+      <section className="relative pt-1 sm:pt-2 pb-1 sm:pb-2 text-center space-y-3 sm:space-y-4">
         <button
           type="button"
           aria-label="Open settings"
           onClick={() => togglePanel('settings')}
-          className="absolute right-0 top-1 w-10 h-10 rounded-full glass-subtle flex items-center justify-center text-[#F7F7FA] hover:text-[#F4CF6A] hover:border-[#F4CF6A]/45 transition-colors"
+          className="absolute right-0 top-1 w-8.5 h-8.5 sm:w-10 sm:h-10 rounded-full glass-subtle flex items-center justify-center text-[#F7F7FA] hover:text-[#F4CF6A] hover:border-[#F4CF6A]/45 transition-colors"
         >
-          <Settings className="w-5 h-5" />
+          <Settings className="w-4 h-4 sm:w-5 sm:h-5" />
         </button>
 
         <div className="flex flex-col items-center">
           <div className="relative">
-            <div className="w-28 h-28 sm:w-32 sm:h-32 rounded-full p-[3px] bg-gradient-to-b from-[#FFF2BF] via-[#E0AD3E] to-[#8C5E0A] shadow-[0_0_40px_-4px_rgba(244,207,106,0.55)]">
-              <div className="w-full h-full rounded-full bg-gradient-to-b from-[#23201B] to-[#0B0B0E] flex items-center justify-center font-display text-3xl sm:text-4xl font-bold text-[#F4CF6A]">
+            <div className="w-20 h-20 sm:w-32 sm:h-32 rounded-full p-[3px] bg-gradient-to-b from-[#FFF2BF] via-[#E0AD3E] to-[#8C5E0A] shadow-[0_0_40px_-4px_rgba(244,207,106,0.55)]">
+              <div className="w-full h-full rounded-full bg-gradient-to-b from-[#23201B] to-[#0B0B0E] flex items-center justify-center font-display text-2xl sm:text-4xl font-bold text-[#F4CF6A]">
                 {initials}
               </div>
             </div>
-            <span className="absolute -bottom-2.5 left-1/2 -translate-x-1/2 px-3 py-0.5 rounded-full gold-button text-[10px] font-bold tracking-[0.1em] whitespace-nowrap">
+            <span className="absolute -bottom-2 left-1/2 -translate-x-1/2 px-2.5 sm:px-3 py-0.5 rounded-full gold-button text-[9px] sm:text-[10px] font-bold tracking-[0.1em] whitespace-nowrap">
               {roleBadge}
             </span>
           </div>
 
-          <h1 className="font-display text-2xl sm:text-3xl font-bold text-[#F7F7FA] mt-5">
+          <h1 className="font-display text-lg sm:text-3xl font-bold text-[#F7F7FA] mt-4 sm:mt-5">
             {user.displayName}
           </h1>
-          <p className="text-xs sm:text-sm text-[#A8A8B3] mt-0.5">{user.email}</p>
+          <p className="text-[11px] sm:text-sm text-[#A8A8B3] mt-0.5">{user.email}</p>
         </div>
 
         {/* Gold-Rimmed 3-Column Glass Stats Bar matching Panel 5 */}
-        <div className="gold-rimmed-panel rounded-[22px] py-4 px-2 grid grid-cols-3 divide-x divide-white/[0.1] mt-4">
+        <div className="gold-rimmed-panel rounded-[18px] sm:rounded-[22px] py-2.5 sm:py-4 px-2 grid grid-cols-3 divide-x divide-white/[0.1] mt-3 sm:mt-4">
           <button
             type="button"
             onClick={() => togglePanel('saved')}

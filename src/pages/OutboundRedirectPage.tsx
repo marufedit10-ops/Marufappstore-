@@ -120,18 +120,18 @@ export function OutboundRedirectPage() {
   };
 
   return (
-    <div className="max-w-[760px] mx-auto px-4 sm:px-6 pt-10 sm:pt-14 space-y-8 page-enter">
+    <div className="max-w-[760px] mx-auto px-3.5 sm:px-6 pt-4 sm:pt-14 space-y-5 sm:space-y-8 page-enter">
       <div>
         <Link
         to={`/apps/${app.slug}`}
-        className="inline-flex items-center gap-2 text-xs font-medium text-[#A8A8B3] hover:text-[#F7F7FA] mb-6 transition-colors"
+        className="inline-flex items-center gap-1.5 sm:gap-2 text-[11px] sm:text-xs font-medium text-[#A8A8B3] hover:text-[#F7F7FA] mb-3.5 sm:mb-6 transition-colors"
       >
         <ArrowLeft className="w-3.5 h-3.5" />
         <span>Back to {app.name}</span>
       </Link>
 
-      <div className="glass-panel rounded-3xl p-6 sm:p-10 space-y-6">
-        <div className="flex items-center gap-4">
+      <div className="glass-panel rounded-[20px] sm:rounded-3xl p-4 sm:p-10 space-y-4 sm:space-y-6">
+        <div className="flex items-center gap-3 sm:gap-4">
           <AppIconTile
             glyph={app.iconGlyph}
             iconUrl={app.iconUrl}
@@ -140,9 +140,9 @@ export function OutboundRedirectPage() {
             goldAccent
           />
           <div className="min-w-0">
-            <p className="text-xs font-medium text-[#F4CF6A]">Smart Download Handoff</p>
-            <h1 className="text-2xl font-semibold text-[#F7F7FA] truncate">{app.name}</h1>
-            <p className="text-xs text-[#A8A8B3] font-mono">
+            <p className="text-[11px] sm:text-xs font-medium text-[#F4CF6A]">Smart Download Handoff</p>
+            <h1 className="text-lg sm:text-2xl font-semibold text-[#F7F7FA] truncate">{app.name}</h1>
+            <p className="text-[11px] sm:text-xs text-[#A8A8B3] font-mono">
               v{app.currentVersion.versionName}
               {showVerifiedSize ? ` · ${app.currentVersion.fileSizeLabel} (verified)` : ''}
             </p>
@@ -232,18 +232,18 @@ export function OutboundRedirectPage() {
           </div>
         )}
 
-        <div className="rounded-xl bg-white/[0.03] border border-white/[0.08] p-4 text-xs text-[#A8A8B3] leading-relaxed">
+        <div className="rounded-xl bg-white/[0.03] border border-white/[0.08] p-3 sm:p-4 text-[11px] sm:text-xs text-[#A8A8B3] leading-relaxed">
           MARUF APP STORE does not host APK files or auto-install packages. Downloads open directly on the authorized external HTTPS site in your browser, where you can monitor actual transfer progress and verify the file before installing.
         </div>
 
         {safety.valid ? (
-          <div className="flex flex-col sm:flex-row gap-3 pt-1">
+          <div className="flex flex-col sm:flex-row gap-2.5 sm:gap-3 pt-1">
             <a
               href={safety.normalizedUrl}
               target="_blank"
               rel="noopener noreferrer nofollow ugc"
               onClick={handleContinue}
-              className="gold-button flex-1 py-3.5 px-6 rounded-full text-sm font-semibold inline-flex items-center justify-center gap-2"
+              className="gold-button flex-1 py-2.5 sm:py-3.5 px-5 sm:px-6 rounded-full text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-2"
             >
               {launching ? (
                 <>
@@ -253,7 +253,7 @@ export function OutboundRedirectPage() {
               ) : (
                 <>
                   <span>{clicked ? 'Open Source Again' : 'Continue to Download Source'}</span>
-                  <ExternalLink className="w-4 h-4" />
+                  <ExternalLink className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
                 </>
               )}
             </a>

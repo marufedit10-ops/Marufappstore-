@@ -6,9 +6,9 @@ import { useAuth } from '../../contexts/AuthContext';
 export function Footer() {
   const { user } = useAuth();
   return (
-    <footer className="mt-20 border-t border-white/[0.08] bg-[#040406] pb-24 md:pb-10">
-      <div className="max-w-[1280px] mx-auto px-4 sm:px-6 py-12">
-        <div className="flex flex-col md:flex-row justify-between gap-10">
+    <footer className="mt-12 sm:mt-20 border-t border-white/[0.08] bg-[#040406] pb-20 md:pb-10">
+      <div className="max-w-[1280px] mx-auto px-4 sm:px-6 py-8 sm:py-12">
+        <div className="flex flex-col md:flex-row justify-between gap-7 sm:gap-10">
           <div className="max-w-md space-y-3">
             <div className="flex items-center gap-2.5">
               <MarufLogoMark size={30} />

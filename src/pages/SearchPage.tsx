@@ -138,23 +138,23 @@ export function SearchPage() {
   const activeCategoryName = category !== 'all' ? getCategoryMeta(category).name : null;
 
   return (
-    <div className="max-w-[920px] mx-auto px-4 sm:px-6 pt-4 sm:pt-7 space-y-6 sm:space-y-8 page-enter">
+    <div className="max-w-[920px] mx-auto px-3.5 sm:px-6 pt-3 sm:pt-7 space-y-4 sm:space-y-8 page-enter">
       {/* Top Search Row matching Panel 4 */}
-      <form onSubmit={handleSubmit} className="relative flex items-center gap-2.5 sm:gap-3">
+      <form onSubmit={handleSubmit} className="relative flex items-center gap-2 sm:gap-3">
         <button
           type="button"
           onClick={() => navigate(-1)}
           aria-label="Go back"
-          className="md:hidden w-10 h-10 rounded-full glass-subtle flex items-center justify-center text-[#F7F7FA] shrink-0"
+          className="md:hidden w-9 h-9 rounded-full glass-subtle flex items-center justify-center text-[#F7F7FA] shrink-0"
         >
-          <ArrowLeft className="w-5 h-5" />
+          <ArrowLeft className="w-4 h-4" />
         </button>
 
         <div className="relative flex-1">
           <label htmlFor="global-search-input" className="sr-only">
             Search apps and games
           </label>
-          <Search className="w-4.5 h-4.5 text-[#A8A8B3] absolute left-4 top-1/2 -translate-y-1/2 pointer-events-none" />
+          <Search className="w-4 h-4 sm:w-4.5 sm:h-4.5 text-[#A8A8B3] absolute left-3.5 sm:left-4 top-1/2 -translate-y-1/2 pointer-events-none" />
           <input
             id="global-search-input"
             type="search"
@@ -164,7 +164,7 @@ export function SearchPage() {
               updateParam('q', e.target.value.trim() || null);
             }}
             placeholder="Search apps & games..."
-            className="glass-input w-full rounded-full pl-11 pr-11 py-3.5 text-sm sm:text-[15px]"
+            className="glass-input w-full rounded-full pl-9 sm:pl-11 pr-9 sm:pr-11 py-2.5 sm:py-3.5 text-xs sm:text-[15px]"
           />
           {(draft || query) && (
             <button
@@ -198,12 +198,12 @@ export function SearchPage() {
       </form>
 
       {isBrowsingOverview ? (
-        <div className="space-y-7">
+        <div className="space-y-5 sm:space-y-7">
           {/* Recent Searches matching Panel 4 */}
           {recentSearches.length > 0 && (
-            <section className="space-y-3">
+            <section className="space-y-2.5 sm:space-y-3">
               <div className="flex items-center justify-between gap-3">
-                <h2 className="font-display text-sm sm:text-base font-semibold text-[#F7F7FA]">
+                <h2 className="font-display text-[13px] sm:text-base font-semibold text-[#F7F7FA]">
                   Recent Searches
                 </h2>
                 <button
@@ -212,18 +212,18 @@ export function SearchPage() {
                     clearRecentSearches();
                     setRecentSearches([]);
                   }}
-                  className="text-xs font-medium text-[#A8A8B3] hover:text-[#F4CF6A] transition-colors"
+                  className="text-[11px] sm:text-xs font-medium text-[#A8A8B3] hover:text-[#F4CF6A] transition-colors"
                 >
                   Clear All
                 </button>
               </div>
-              <div className="flex flex-wrap gap-2">
+              <div className="flex flex-wrap gap-1.5 sm:gap-2">
                 {recentSearches.map((term) => (
                   <button
                     key={term}
                     type="button"
                     onClick={() => commitSearch(term)}
-                    className="px-4 py-1.5 rounded-full border border-white/18 bg-white/[0.03] text-xs sm:text-sm text-[#F7F7FA]/90 hover:border-[#F4CF6A]/55 hover:text-[#F4CF6A] transition-colors"
+                    className="px-3 py-1 sm:px-4 sm:py-1.5 rounded-full border border-white/18 bg-white/[0.03] text-[11px] sm:text-sm text-[#F7F7FA]/90 hover:border-[#F4CF6A]/55 hover:text-[#F4CF6A] transition-colors"
                   >
                     {term}
                   </button>
@@ -241,18 +241,18 @@ export function SearchPage() {
           />
 
           {/* Popular Searches — wide obsidian liquid-glass trend rows matching Panel 4 */}
-          <section className="space-y-3.5">
-            <h2 className="font-display text-base sm:text-lg font-semibold text-[#F7F7FA] inline-flex items-center gap-2">
-              <Flame className="w-5 h-5 text-[#F4CF6A] fill-[#F4CF6A]/25" aria-hidden="true" />
+          <section className="space-y-2.5 sm:space-y-3.5">
+            <h2 className="font-display text-[15px] sm:text-lg font-semibold text-[#F7F7FA] inline-flex items-center gap-1.5 sm:gap-2">
+              <Flame className="w-4 h-4 sm:w-5 sm:h-5 text-[#F4CF6A] fill-[#F4CF6A]/25" aria-hidden="true" />
               <span>Popular Searches</span>
             </h2>
 
-            <div className="space-y-2.5">
+            <div className="space-y-2 sm:space-y-2.5">
               {popularApps.map((app) => (
                 <Link
                   key={app.id}
                   to={`/apps/${app.slug}`}
-                  className="group glass-panel glass-panel-hover rounded-[20px] px-4 py-3 flex items-center gap-3.5"
+                  className="group glass-panel glass-panel-hover rounded-[15px] sm:rounded-[20px] px-3 py-2 sm:px-4 sm:py-3 flex items-center gap-2.5 sm:gap-3.5"
                 >
                   <AppIconTile
                     glyph={app.iconGlyph}
@@ -262,15 +262,15 @@ export function SearchPage() {
                     goldAccent={app.featured}
                   />
                   <div className="min-w-0 flex-1">
-                    <p className="text-sm sm:text-[15px] font-medium text-[#F7F7FA] group-hover:text-[#F4CF6A] transition-colors truncate">
+                    <p className="text-[13px] sm:text-[15px] font-medium text-[#F7F7FA] group-hover:text-[#F4CF6A] transition-colors truncate">
                       {app.name}
                     </p>
-                    <p className="text-[11px] text-[#A8A8B3] truncate">
+                    <p className="text-[10.5px] sm:text-[11px] text-[#A8A8B3] truncate">
                       {app.developerName}
                     </p>
                   </div>
                   <TrendingUp
-                    className="w-4.5 h-4.5 text-[#A8A8B3] group-hover:text-[#F4CF6A] shrink-0 transition-colors"
+                    className="w-4 h-4 sm:w-4.5 sm:h-4.5 text-[#A8A8B3] group-hover:text-[#F4CF6A] shrink-0 transition-colors"
                     aria-hidden="true"
                   />
                 </Link>
@@ -280,16 +280,16 @@ export function SearchPage() {
                 <Link
                   key={item.query}
                   to={`/search?category=${encodeURIComponent(item.query)}`}
-                  className="group glass-subtle glass-panel-hover rounded-[20px] px-4 py-3 flex items-center gap-3.5"
+                  className="group glass-subtle glass-panel-hover rounded-[15px] sm:rounded-[20px] px-3 py-2 sm:px-4 sm:py-3 flex items-center gap-2.5 sm:gap-3.5"
                 >
-                  <div className="w-11 h-11 rounded-[12px] bg-white/[0.06] border border-white/12 flex items-center justify-center shrink-0">
-                    <CategoryIcon name={item.icon} color={item.accent} className="w-5 h-5" />
+                  <div className="w-9 h-9 sm:w-11 sm:h-11 rounded-[10px] sm:rounded-[12px] bg-white/[0.06] border border-white/12 flex items-center justify-center shrink-0">
+                    <CategoryIcon name={item.icon} color={item.accent} className="w-4 h-4 sm:w-5 sm:h-5" />
                   </div>
-                  <span className="text-sm sm:text-[15px] font-medium text-[#F7F7FA] group-hover:text-[#F4CF6A] transition-colors flex-1 truncate">
+                  <span className="text-[13px] sm:text-[15px] font-medium text-[#F7F7FA] group-hover:text-[#F4CF6A] transition-colors flex-1 truncate">
                     {item.label}
                   </span>
                   <TrendingUp
-                    className="w-4.5 h-4.5 text-[#A8A8B3] group-hover:text-[#F4CF6A] shrink-0 transition-colors"
+                    className="w-4 h-4 sm:w-4.5 sm:h-4.5 text-[#A8A8B3] group-hover:text-[#F4CF6A] shrink-0 transition-colors"
                     aria-hidden="true"
                   />
                 </Link>
