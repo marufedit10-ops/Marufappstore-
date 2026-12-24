@@ -29,8 +29,11 @@ import { promotionRepo } from '../services/promotionRepository';
 import {
   DEFAULT_PROMOTION_PLACEMENTS,
   DEFAULT_PROMOTION_SETTINGS,
+  buildPaymentSnapshot,
+  buildTransactionClaimKey,
   computeEndDateIso,
   computeScheduledTransition,
+  validatePaymentSubmissionInput,
 } from '../utils/promotionEngine';
 import { validateExternalUrl, validateImageUrl } from '../utils/urlValidator';
 import { loadUserPreferences } from '../utils/userPreferences';
@@ -62,9 +65,10 @@ export interface CreateCampaignInput {
 
 export interface SubmitPaymentProofInput {
   campaignId: string;
-  paymentMethodId?: string;
-  paymentMethod: string;
+  paymentMethodId: string;
+  paymentMethod?: string;
   transactionId: string;
+  paymentReference?: string;
   senderAccount?: string;
   note?: string;
 }
@@ -95,17 +99,20 @@ interface PromotionContextValue {
   // Developer actions
   createCampaign: (input: CreateCampaignInput) => Promise<{ ok: boolean; error?: string; campaign?: PromotionCampaign }>;
   submitDraftCampaign: (campaignId: string) => Promise<{ ok: boolean; error?: string }>;
-  submitPaymentProof: (input: SubmitPaymentProofInput) => Promise<{ ok: boolean; error?: string }>;
+  submitPaymentProof: (
+    input: SubmitPaymentProofInput,
+  ) => Promise<{ ok: boolean; error?: string; payment?: PromotionPayment }>;
   resubmitPaymentInfo: (
     paymentId: string,
     updates: {
       paymentMethodId?: string;
       paymentMethod: string;
       transactionId: string;
+      paymentReference?: string;
       senderAccount?: string;
       note?: string;
     },
-  ) => Promise<{ ok: boolean; error?: string }>;
+  ) => Promise<{ ok: boolean; error?: string; payment?: PromotionPayment }>;
   toggleCampaignPauseDev: (campaignId: string) => Promise<{ ok: boolean; error?: string }>;
   cancelCampaignDev: (campaignId: string) => Promise<{ ok: boolean; error?: string }>;
   // Admin actions
@@ -403,37 +410,49 @@ export function PromotionProvider({ children }: { children: ReactNode }) {
   );
 
   const submitPaymentProof = useCallback(
-    async (input: SubmitPaymentProofInput): Promise<{ ok: boolean; error?: string }> => {
+    async (
+      input: SubmitPaymentProofInput,
+    ): Promise<{ ok: boolean; error?: string; payment?: PromotionPayment }> => {
       if (!user) return { ok: false, error: 'Sign in required.' };
       const campaign = campaigns.find((c) => c.id === input.campaignId);
       if (!campaign) return { ok: false, error: 'Campaign not found.' };
       if (campaign.developerId !== user.uid && user.role !== 'admin') {
-        return { ok: false, error: 'Unauthorized.' };
+        return { ok: false, error: 'Unauthorized. You can only submit payment for your own campaign.' };
       }
       if (!['pending_payment', 'payment_submitted'].includes(campaign.status)) {
         return { ok: false, error: 'Campaign is not awaiting payment submission.' };
       }
-
-      const cleanTxn = input.transactionId.trim();
-      if (cleanTxn.length < 3) {
-        return { ok: false, error: 'Please enter a valid Transaction ID (at least 3 characters).' };
-      }
-      if (!input.paymentMethod.trim()) {
-        return { ok: false, error: 'Please choose a payment method.' };
+      if (!input.paymentMethodId.trim()) {
+        return { ok: false, error: 'Please select an active payment method.' };
       }
 
-      // Guard against duplicate transaction IDs already verified or submitted
-      const duplicate = payments.find(
-        (p) =>
-          p.transactionId.trim().toLowerCase() === cleanTxn.toLowerCase() &&
-          p.status !== 'rejected',
+      // Always read the live Admin-configured gateway record from Firestore before snapshotting
+      const liveMethod =
+        (await promotionRepo.fetchPaymentMethodById(input.paymentMethodId.trim())) ||
+        paymentMethods.find((m) => m.id === input.paymentMethodId.trim()) ||
+        null;
+
+      const validation = validatePaymentSubmissionInput({
+        method: liveMethod,
+        transactionId: input.transactionId,
+        paymentReference: input.paymentReference,
+        senderAccount: input.senderAccount,
+        note: input.note,
+        existingPayments: payments,
+      });
+      if (!validation.ok) {
+        return { ok: false, error: validation.error };
+      }
+      if (!liveMethod) {
+        return { ok: false, error: 'Selected payment method could not be loaded.' };
+      }
+
+      // Build immutable historical snapshot from live gateway + campaign price
+      const snapshot = buildPaymentSnapshot(
+        liveMethod,
+        campaign,
+        settings.defaultInstructions,
       );
-      if (duplicate) {
-        return {
-          ok: false,
-          error: 'This Transaction ID has already been submitted. Please check your payment record.',
-        };
-      }
 
       const now = new Date().toISOString();
       const payment: PromotionPayment = {
@@ -445,36 +464,69 @@ export function PromotionProvider({ children }: { children: ReactNode }) {
         developerName: campaign.developerName,
         packageId: campaign.packageId,
         packageName: campaign.packageName,
-        paymentMethodId: input.paymentMethodId?.trim() || undefined,
-        paymentMethod: input.paymentMethod.trim(),
-        transactionId: cleanTxn,
-        senderAccount: input.senderAccount?.trim() || undefined,
-        amount: campaign.price,
-        currency: campaign.currency,
-        note: input.note?.trim() || undefined,
-        status: 'submitted',
+        ...snapshot,
+        transactionId: validation.cleanTxnId,
+        paymentReference: validation.cleanReference,
+        senderAccount: validation.cleanSender,
+        note: validation.cleanNote,
+        status: 'pending_verification',
         submittedAt: now,
       };
 
-      await promotionRepo.savePayment(payment);
+      const claimKey = buildTransactionClaimKey(
+        liveMethod.methodKey || liveMethod.id,
+        validation.cleanTxnId,
+      );
+
       // Never auto-activate: moves campaign to 'payment_submitted' awaiting admin verification
-      await promotionRepo.updateCampaignFields(campaign.id, {
+      const campaignPatch: Partial<PromotionCampaign> = {
         status: 'payment_submitted',
-        paymentStatus: 'submitted',
+        paymentStatus: 'pending_verification',
         updatedAt: now,
-      });
+      };
+
+      try {
+        await promotionRepo.submitPaymentWithClaim(
+          payment,
+          {
+            id: claimKey,
+            paymentId: payment.id,
+            campaignId: campaign.id,
+            createdAt: now,
+          },
+          campaignPatch,
+        );
+      } catch (err) {
+        const msg = err instanceof Error ? err.message.toLowerCase() : '';
+        if (msg.includes('permission') || msg.includes('already exists') || msg.includes('denied')) {
+          return {
+            ok: false,
+            error:
+              'Could not submit payment: this Transaction ID may already be in use or the payment method details changed. Refresh and check your Transaction ID.',
+          };
+        }
+        return {
+          ok: false,
+          error: 'Failed to save payment submission. Please try again.',
+        };
+      }
 
       setPayments((prev) => [payment, ...prev]);
       setCampaigns((prev) =>
         prev.map((c) =>
           c.id === campaign.id
-            ? { ...c, status: 'payment_submitted', paymentStatus: 'submitted', updatedAt: now }
+            ? {
+                ...c,
+                status: 'payment_submitted',
+                paymentStatus: 'pending_verification',
+                updatedAt: now,
+              }
             : c,
         ),
       );
-      return { ok: true };
+      return { ok: true, payment };
     },
-    [user, campaigns, payments],
+    [user, campaigns, payments, paymentMethods, settings.defaultInstructions],
   );
 
   const resubmitPaymentInfo = useCallback(
@@ -484,10 +536,11 @@ export function PromotionProvider({ children }: { children: ReactNode }) {
         paymentMethodId?: string;
         paymentMethod: string;
         transactionId: string;
+        paymentReference?: string;
         senderAccount?: string;
         note?: string;
       },
-    ): Promise<{ ok: boolean; error?: string }> => {
+    ): Promise<{ ok: boolean; error?: string; payment?: PromotionPayment }> => {
       if (!user) return { ok: false, error: 'Sign in required.' };
       const pay = payments.find((p) => p.id === paymentId);
       if (!pay) return { ok: false, error: 'Payment record not found.' };
@@ -497,50 +550,70 @@ export function PromotionProvider({ children }: { children: ReactNode }) {
       if (pay.status !== 'needs_info') {
         return { ok: false, error: 'Only payments awaiting additional info can be resubmitted.' };
       }
-      if (updates.transactionId.trim().length < 3) {
-        return { ok: false, error: 'Transaction ID must be at least 3 characters.' };
+
+      const methodObj =
+        (updates.paymentMethodId &&
+          paymentMethods.find((m) => m.id === updates.paymentMethodId)) ||
+        (pay.paymentMethodId && paymentMethods.find((m) => m.id === pay.paymentMethodId)) ||
+        paymentMethods.find((m) => m.active) ||
+        null;
+
+      const validation = validatePaymentSubmissionInput({
+        method: methodObj,
+        transactionId: updates.transactionId,
+        paymentReference: updates.paymentReference,
+        senderAccount: updates.senderAccount,
+        note: updates.note,
+        existingPayments: payments,
+        ignorePaymentId: paymentId,
+      });
+      if (!validation.ok) {
+        return { ok: false, error: validation.error };
       }
 
       const now = new Date().toISOString();
-      await promotionRepo.updatePaymentFields(paymentId, {
-        ...(updates.paymentMethodId ? { paymentMethodId: updates.paymentMethodId } : {}),
+      const paymentUpdate: Partial<PromotionPayment> = {
         paymentMethod: updates.paymentMethod.trim(),
-        transactionId: updates.transactionId.trim(),
-        senderAccount: updates.senderAccount?.trim() || '',
-        note: updates.note?.trim() || '',
-        status: 'submitted',
-      });
+        transactionId: validation.cleanTxnId,
+        paymentReference: validation.cleanReference || '',
+        senderAccount: validation.cleanSender || '',
+        note: validation.cleanNote || '',
+        status: 'pending_verification',
+      };
+      // Keep existing immutable snapshot intact; update payment record & campaign workflow status
+      await promotionRepo.updatePaymentFields(paymentId, paymentUpdate);
       await promotionRepo.updateCampaignFields(pay.campaignId, {
         status: 'payment_submitted',
-        paymentStatus: 'submitted',
+        paymentStatus: 'pending_verification',
         updatedAt: now,
       });
 
-      setPayments((prev) =>
-        prev.map((p) =>
-          p.id === paymentId
-            ? {
-                ...p,
-                ...(updates.paymentMethodId ? { paymentMethodId: updates.paymentMethodId } : {}),
-                paymentMethod: updates.paymentMethod.trim(),
-                transactionId: updates.transactionId.trim(),
-                senderAccount: updates.senderAccount?.trim(),
-                note: updates.note?.trim(),
-                status: 'submitted',
-              }
-            : p,
-        ),
-      );
+      const updatedPay: PromotionPayment = {
+        ...pay,
+        paymentMethod: updates.paymentMethod.trim(),
+        transactionId: validation.cleanTxnId,
+        paymentReference: validation.cleanReference,
+        senderAccount: validation.cleanSender,
+        note: validation.cleanNote,
+        status: 'pending_verification',
+      };
+
+      setPayments((prev) => prev.map((p) => (p.id === paymentId ? updatedPay : p)));
       setCampaigns((prev) =>
         prev.map((c) =>
           c.id === pay.campaignId
-            ? { ...c, status: 'payment_submitted', paymentStatus: 'submitted', updatedAt: now }
+            ? {
+                ...c,
+                status: 'payment_submitted',
+                paymentStatus: 'pending_verification',
+                updatedAt: now,
+              }
             : c,
         ),
       );
-      return { ok: true };
+      return { ok: true, payment: updatedPay };
     },
-    [user, payments],
+    [user, payments, paymentMethods],
   );
 
   const toggleCampaignPauseDev = useCallback(
@@ -826,22 +899,32 @@ export function PromotionProvider({ children }: { children: ReactNode }) {
       let nextAdminApproved = campaign.adminApproved;
 
       if (decision === 'verified') {
+        // Payment verification updates campaign workflow, while still respecting approval and scheduling gates
         if (!settings.requireManualApproval && appIsPublished) {
           const started = new Date(campaign.startAt).getTime() <= Date.now();
-          nextCampaignStatus = started ? 'active' : 'approved';
+          const ended = new Date(campaign.endAt).getTime() <= Date.now();
+          nextCampaignStatus = ended ? 'completed' : started ? 'active' : 'approved';
           nextAdminApproved = true;
+        } else if (campaign.adminApproved && appIsPublished) {
+          const started = new Date(campaign.startAt).getTime() <= Date.now();
+          const ended = new Date(campaign.endAt).getTime() <= Date.now();
+          nextCampaignStatus = ended ? 'completed' : started ? 'active' : 'approved';
         } else {
-          nextCampaignStatus =
-            campaign.adminApproved && appIsPublished
-              ? new Date(campaign.startAt).getTime() <= Date.now()
-                ? 'active'
-                : 'approved'
-              : 'pending_approval';
+          nextCampaignStatus = 'pending_approval';
           if (!appIsPublished) nextAdminApproved = false;
         }
       } else if (decision === 'rejected') {
         nextCampaignStatus = 'rejected';
         nextAdminApproved = false;
+        // Release unique transaction claim so a rejected submission doesn't permanently block corrections
+        const methodKeyHint =
+          paymentMethods.find((m) => m.id === payment.paymentMethodId)?.methodKey ||
+          payment.paymentMethodId ||
+          payment.paymentMethodName ||
+          payment.paymentMethod;
+        void promotionRepo.releaseTransactionClaimAdmin(
+          buildTransactionClaimKey(methodKeyHint, payment.transactionId),
+        );
       } else if (decision === 'refund_pending' || decision === 'refunded') {
         nextCampaignStatus = 'cancelled';
         nextAdminApproved = false;
@@ -895,7 +978,7 @@ export function PromotionProvider({ children }: { children: ReactNode }) {
       );
       return { ok: true };
     },
-    [apps, user, payments, campaigns, settings.requireManualApproval, logAdminAudit],
+    [apps, user, payments, paymentMethods, campaigns, settings.requireManualApproval, logAdminAudit],
   );
 
   const updateCampaignAdmin = useCallback(

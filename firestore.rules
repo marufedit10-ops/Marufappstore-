@@ -547,7 +547,7 @@ service cloud.firestore {
           'pending_approval', 'approved', 'active', 'paused',
           'rejected', 'completed', 'cancelled'
         ]
-        && data.paymentStatus in ['unpaid', 'pending', 'submitted', 'verified', 'rejected', 'refund_pending', 'refunded', 'needs_info']
+        && data.paymentStatus in ['unpaid', 'pending', 'pending_verification', 'submitted', 'verified', 'rejected', 'refund_pending', 'refunded', 'needs_info']
         && data.adminApproved is bool
         && data.impressions is int && data.impressions >= 0
         && data.uniqueImpressions is int && data.uniqueImpressions >= 0
@@ -591,12 +591,20 @@ service cloud.firestore {
         && isBoundedString(data.packageName, 1, 80)
         && (!('paymentMethodId' in data) || isValidId(data.paymentMethodId))
         && isBoundedString(data.paymentMethod, 1, 80)
+        && (!('paymentMethodName' in data) || isBoundedString(data.paymentMethodName, 1, 80))
+        && (!('paymentMethodLogoUrl' in data) || isHttpsUrl(data.paymentMethodLogoUrl))
+        && (!('paymentAccountNumber' in data) || isBoundedString(data.paymentAccountNumber, 3, 120))
+        && (!('paymentAccountType' in data) || isBoundedString(data.paymentAccountType, 2, 40))
+        && (!('paymentSupportedAction' in data) || isBoundedString(data.paymentSupportedAction, 2, 80))
+        && (!('paymentInstructionsSnapshot' in data) || isBoundedString(data.paymentInstructionsSnapshot, 0, 600))
+        && (!('submittedAmount' in data) || (data.submittedAmount is number && data.submittedAmount >= 0 && data.submittedAmount <= 10000000))
         && isBoundedString(data.transactionId, 2, 120)
+        && (!('paymentReference' in data) || isBoundedString(data.paymentReference, 0, 120))
         && (!('senderAccount' in data) || isBoundedString(data.senderAccount, 0, 80))
         && data.amount is number && data.amount >= 0 && data.amount <= 10000000
         && isBoundedString(data.currency, 3, 10)
         && (!('note' in data) || isBoundedString(data.note, 0, 500))
-        && data.status in ['pending', 'submitted', 'verified', 'rejected', 'refund_pending', 'refunded', 'needs_info']
+        && data.status in ['pending', 'pending_verification', 'submitted', 'verified', 'rejected', 'refund_pending', 'refunded', 'needs_info']
         && (!('rejectionReason' in data) || isBoundedString(data.rejectionReason, 0, 400))
         && (!('adminNote' in data) || isBoundedString(data.adminNote, 0, 400))
         && (!('reviewedBy' in data) || isBoundedString(data.reviewedBy, 0, 120))
@@ -609,10 +617,22 @@ service cloud.firestore {
         ])
         && data.keys().hasOnly([
           'id', 'campaignId', 'appId', 'appName', 'developerId', 'developerName',
-          'packageId', 'packageName', 'paymentMethodId', 'paymentMethod', 'transactionId',
+          'packageId', 'packageName', 'paymentMethodId', 'paymentMethod',
+          'paymentMethodName', 'paymentMethodLogoUrl', 'paymentAccountNumber',
+          'paymentAccountType', 'paymentSupportedAction', 'paymentInstructionsSnapshot',
+          'submittedAmount', 'transactionId', 'paymentReference',
           'senderAccount', 'amount', 'currency', 'note', 'status', 'rejectionReason',
           'adminNote', 'reviewedBy', 'submittedAt', 'reviewedAt'
         ]);
+    }
+
+    function isValidPaymentTxnClaim(data, claimId) {
+      return data.id == claimId
+        && isValidId(data.paymentId)
+        && isValidId(data.campaignId)
+        && isBoundedString(data.createdAt, 1, 64)
+        && data.keys().hasAll(['id', 'paymentId', 'campaignId', 'createdAt'])
+        && data.keys().hasOnly(['id', 'paymentId', 'campaignId', 'createdAt']);
     }
 
     function isValidPromoEvent(data, eventId) {
@@ -1084,7 +1104,7 @@ service cloud.firestore {
                 && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'paymentStatus', 'bannerHeadline', 'bannerSubtitle', 'bannerImageUrl', 'startAt', 'endAt', 'updatedAt']))
               || (existing().status in ['pending_payment', 'payment_submitted']
                 && incoming().status == 'payment_submitted'
-                && incoming().paymentStatus == 'submitted'
+                && incoming().paymentStatus in ['pending_verification', 'submitted']
                 && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'paymentStatus', 'updatedAt']))
               || (existing().status in ['draft', 'pending_payment', 'payment_submitted', 'payment_verified', 'pending_approval', 'approved', 'active', 'paused']
                 && incoming().status == 'cancelled'
@@ -1129,10 +1149,28 @@ service cloud.firestore {
         && isActiveDeveloper()
         && isValidPromoPayment(incoming(), paymentId)
         && incoming().developerId == request.auth.uid
-        && incoming().status == 'submitted'
+        && incoming().status in ['pending_verification', 'submitted']
+        && !('reviewedBy' in incoming())
+        && !('reviewedAt' in incoming())
+        && !('adminNote' in incoming())
+        && !('rejectionReason' in incoming())
         && exists(/databases/$(database)/documents/promotion_campaigns/$(incoming().campaignId))
         && get(/databases/$(database)/documents/promotion_campaigns/$(incoming().campaignId)).data.developerId == request.auth.uid
-        && incoming().amount == get(/databases/$(database)/documents/promotion_campaigns/$(incoming().campaignId)).data.price;
+        && get(/databases/$(database)/documents/promotion_campaigns/$(incoming().campaignId)).data.status in ['pending_payment', 'payment_submitted']
+        && incoming().amount == get(/databases/$(database)/documents/promotion_campaigns/$(incoming().campaignId)).data.price
+        && incoming().currency == get(/databases/$(database)/documents/promotion_campaigns/$(incoming().campaignId)).data.currency
+        && incoming().packageId == get(/databases/$(database)/documents/promotion_campaigns/$(incoming().campaignId)).data.packageId
+        && incoming().appId == get(/databases/$(database)/documents/promotion_campaigns/$(incoming().campaignId)).data.appId
+        && (!('submittedAmount' in incoming()) || incoming().submittedAmount == get(/databases/$(database)/documents/promotion_campaigns/$(incoming().campaignId)).data.price)
+        && (
+          !('paymentMethodId' in incoming()) || (
+            exists(/databases/$(database)/documents/payment_methods/$(incoming().paymentMethodId))
+            && get(/databases/$(database)/documents/payment_methods/$(incoming().paymentMethodId)).data.active == true
+            && (!('paymentMethodName' in incoming()) || incoming().paymentMethodName == get(/databases/$(database)/documents/payment_methods/$(incoming().paymentMethodId)).data.name)
+            && (!('paymentAccountNumber' in incoming()) || incoming().paymentAccountNumber == get(/databases/$(database)/documents/payment_methods/$(incoming().paymentMethodId)).data.accountNumber)
+            && (!('paymentAccountType' in incoming()) || incoming().paymentAccountType == get(/databases/$(database)/documents/payment_methods/$(incoming().paymentMethodId)).data.accountType)
+          )
+        );
       allow update: if isValidId(paymentId)
         && isValidPromoPayment(incoming(), paymentId)
         && incoming().id == existing().id
@@ -1144,12 +1182,26 @@ service cloud.firestore {
             isActiveDeveloper()
             && existing().developerId == request.auth.uid
             && existing().status in ['pending', 'needs_info']
-            && incoming().status == 'submitted'
+            && incoming().status in ['pending_verification', 'submitted']
             && incoming().amount == existing().amount
-            && incoming().diff(existing()).affectedKeys().hasOnly(['paymentMethodId', 'paymentMethod', 'transactionId', 'senderAccount', 'note', 'status'])
+            && incoming().currency == existing().currency
+            && incoming().diff(existing()).affectedKeys().hasOnly(['paymentMethod', 'transactionId', 'paymentReference', 'senderAccount', 'note', 'status'])
           )
         );
       allow delete: if isValidId(paymentId) && isAdmin();
+    }
+
+    // 5b. PII-free unique transaction claim registry (prevents duplicate submissions atomically)
+    match /payment_txn_claims/{claimId} {
+      allow get: if isValidId(claimId) && isAdmin();
+      allow list: if isAdmin();
+      allow create: if isValidId(claimId)
+        && isActiveDeveloper()
+        && isValidPaymentTxnClaim(incoming(), claimId)
+        && getAfter(/databases/$(database)/documents/promotion_payments/$(incoming().paymentId)).data.developerId == request.auth.uid
+        && getAfter(/databases/$(database)/documents/promotion_payments/$(incoming().paymentId)).data.campaignId == incoming().campaignId;
+      allow update: if false;
+      allow delete: if isValidId(claimId) && isAdmin();
     }
 
     // 6. Append-only promotion analytics events (impressions & sponsored clicks)

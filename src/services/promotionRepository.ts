@@ -10,6 +10,7 @@ import {
   setDoc,
   updateDoc,
   where,
+  writeBatch,
 } from 'firebase/firestore';
 import { firebaseDb, handleFirestoreError, OperationType } from '../config/firebase';
 import {
@@ -24,6 +25,7 @@ import {
 } from '../utils/firebaseMetrics';
 import type {
   PaymentMethodRecord,
+  PaymentTransactionClaim,
   PromotionCampaign,
   PromotionCampaignStatus,
   PromotionEvent,
@@ -194,6 +196,20 @@ export const promotionRepo = {
     } catch (error) {
       recordFirebaseError(path, 'list_admin', error);
       handleFirestoreError(error, OperationType.LIST, path);
+    }
+  },
+
+  async fetchPaymentMethodById(methodId: string): Promise<PaymentMethodRecord | null> {
+    const path = `payment_methods/${methodId}`;
+    const started = performance.now();
+    try {
+      const snap = await getDoc(doc(firebaseDb, 'payment_methods', methodId));
+      recordFirebaseRead('payment_methods', snap.exists() ? 1 : 0, performance.now() - started);
+      if (!snap.exists()) return null;
+      return { id: snap.id, ...(snap.data() as Omit<PaymentMethodRecord, 'id'>) };
+    } catch (error) {
+      recordFirebaseError('payment_methods', 'get', error);
+      return null;
     }
   },
 
@@ -413,6 +429,38 @@ export const promotionRepo = {
       await setDoc(doc(firebaseDb, 'promotion_payments', payment.id), stripUndefined({ ...payment }));
     } catch (error) {
       handleFirestoreError(error, OperationType.WRITE, path);
+    }
+  },
+
+  async submitPaymentWithClaim(
+    payment: PromotionPayment,
+    claim: PaymentTransactionClaim,
+    campaignPatch: Partial<PromotionCampaign>,
+  ): Promise<void> {
+    const started = performance.now();
+    const batch = writeBatch(firebaseDb);
+    batch.set(
+      doc(firebaseDb, 'promotion_payments', payment.id),
+      stripUndefined({ ...payment }),
+    );
+    batch.set(
+      doc(firebaseDb, 'payment_txn_claims', claim.id),
+      stripUndefined({ ...claim }),
+    );
+    batch.update(
+      doc(firebaseDb, 'promotion_campaigns', payment.campaignId),
+      stripUndefined({ ...campaignPatch }),
+    );
+    await batch.commit();
+    recordFirebaseWrite('promotion_payments', performance.now() - started);
+    invalidatePublicCache('promo_campaigns_live');
+  },
+
+  async releaseTransactionClaimAdmin(claimId: string): Promise<void> {
+    try {
+      await deleteDoc(doc(firebaseDb, 'payment_txn_claims', claimId));
+    } catch {
+      // Best-effort cleanup if claim doc didn't exist for legacy records
     }
   },
 

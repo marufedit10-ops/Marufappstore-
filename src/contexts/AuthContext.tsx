@@ -110,6 +110,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       return { ok: true };
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Google Sign-In was cancelled or failed.';
+      if (msg.includes('unauthorized-domain')) {
+        const host = typeof window !== 'undefined' ? window.location.hostname : 'this domain';
+        return {
+          ok: false,
+          error: `Domain "${host}" is not authorized for Google Sign-In yet. Add "${host}" in Firebase Console → marufappstore → Authentication → Settings → Authorized domains.`,
+        };
+      }
       return { ok: false, error: msg };
     }
   }, []);

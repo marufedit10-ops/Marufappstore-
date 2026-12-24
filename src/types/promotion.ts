@@ -22,6 +22,7 @@ export type PromotionCampaignStatus =
 export type PromotionPaymentStatus =
   | 'unpaid'
   | 'pending'
+  | 'pending_verification'
   | 'submitted'
   | 'verified'
   | 'rejected'
@@ -31,6 +32,7 @@ export type PromotionPaymentStatus =
 
 export type PromotionPaymentRecordStatus =
   | 'pending'
+  | 'pending_verification'
   | 'submitted'
   | 'verified'
   | 'rejected'
@@ -147,7 +149,16 @@ export interface PromotionPayment {
   packageName: string;
   paymentMethodId?: string;
   paymentMethod: string;
+  // Immutable historical snapshot captured at submission time
+  paymentMethodName?: string;
+  paymentMethodLogoUrl?: string;
+  paymentAccountNumber?: string;
+  paymentAccountType?: string;
+  paymentSupportedAction?: string;
+  paymentInstructionsSnapshot?: string;
+  submittedAmount?: number;
   transactionId: string;
+  paymentReference?: string;
   senderAccount?: string;
   amount: number;
   currency: string;
@@ -158,6 +169,13 @@ export interface PromotionPayment {
   reviewedBy?: string;
   submittedAt: string;
   reviewedAt?: string;
+}
+
+export interface PaymentTransactionClaim {
+  id: string;
+  paymentId: string;
+  campaignId: string;
+  createdAt: string;
 }
 
 export interface PromotionEvent {

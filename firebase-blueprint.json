@@ -292,7 +292,7 @@
         "startAt": { "type": "string", "maxLength": 64 },
         "endAt": { "type": "string", "maxLength": 64 },
         "status": { "type": "string", "enum": ["draft", "pending_payment", "payment_submitted", "payment_verified", "pending_approval", "approved", "active", "paused", "rejected", "completed", "cancelled"] },
-        "paymentStatus": { "type": "string", "enum": ["unpaid", "pending", "submitted", "verified", "rejected", "refund_pending", "refunded", "needs_info"] },
+        "paymentStatus": { "type": "string", "enum": ["unpaid", "pending", "pending_verification", "submitted", "verified", "rejected", "refund_pending", "refunded", "needs_info"] },
         "adminApproved": { "type": "boolean" },
         "impressions": { "type": "integer" },
         "uniqueImpressions": { "type": "integer" },
@@ -338,14 +338,34 @@
         "packageName": { "type": "string", "minLength": 1, "maxLength": 80 },
         "paymentMethodId": { "type": "string", "maxLength": 128 },
         "paymentMethod": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "paymentMethodName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "paymentMethodLogoUrl": { "type": "string", "maxLength": 1024 },
+        "paymentAccountNumber": { "type": "string", "minLength": 3, "maxLength": 120 },
+        "paymentAccountType": { "type": "string", "minLength": 2, "maxLength": 40 },
+        "paymentSupportedAction": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "paymentInstructionsSnapshot": { "type": "string", "maxLength": 600 },
+        "submittedAmount": { "type": "number" },
         "transactionId": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "paymentReference": { "type": "string", "maxLength": 120 },
         "amount": { "type": "number" },
         "currency": { "type": "string", "minLength": 3, "maxLength": 10 },
-        "status": { "type": "string", "enum": ["pending", "submitted", "verified", "rejected", "refund_pending", "refunded", "needs_info"] },
+        "status": { "type": "string", "enum": ["pending", "pending_verification", "submitted", "verified", "rejected", "refund_pending", "refunded", "needs_info"] },
         "rejectionReason": { "type": "string", "maxLength": 400 },
         "submittedAt": { "type": "string", "maxLength": 64 }
       },
       "required": ["id", "campaignId", "appId", "appName", "developerId", "developerName", "packageId", "packageName", "paymentMethod", "transactionId", "amount", "currency", "status", "submittedAt"]
+    },
+    "PaymentTransactionClaim": {
+      "title": "PaymentTransactionClaim",
+      "description": "PII-free unique transaction claim document preventing duplicate non-rejected transaction ID submissions atomically.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "paymentId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "campaignId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "paymentId", "campaignId", "createdAt"]
     },
     "PromotionEvent": {
       "title": "PromotionEvent",
@@ -437,7 +457,11 @@
     },
     "/promotion_payments/{paymentId}": {
       "schema": { "$ref": "#/entities/PromotionPayment" },
-      "description": "Manual payment proof records verified solely by admins."
+      "description": "Manual payment proof records with immutable gateway snapshots verified solely by admins."
+    },
+    "/payment_txn_claims/{claimId}": {
+      "schema": { "$ref": "#/entities/PaymentTransactionClaim" },
+      "description": "PII-free unique transaction claim registry blocking duplicate transaction submissions."
     },
     "/developers/{uid}": {
       "schema": { "$ref": "#/entities/DeveloperRecord" },

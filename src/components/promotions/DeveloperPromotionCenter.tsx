@@ -1,6 +1,7 @@
-import { useEffect, useMemo, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { Link } from 'react-router-dom';
 import {
+  ArrowLeft,
   CalendarClock,
   Check,
   CheckCircle2,
@@ -14,8 +15,8 @@ import {
   Plus,
   Receipt,
   Send,
+  ShieldCheck,
   TrendingUp,
-  X,
   XCircle,
 } from 'lucide-react';
 import { useAuth } from '../../contexts/AuthContext';
@@ -34,12 +35,23 @@ import {
   computeEndDateIso,
   dhakaLocalToUtcIso,
   formatDhakaDateTime,
+  formatPaymentStatusCode,
   getCampaignStatusMeta,
   getPaymentStatusMeta,
   getPlacementLabel,
+  resolvePaymentSnapshotDisplay,
   toDhakaDatetimeLocalValue,
+  validatePaymentSubmissionInput,
 } from '../../utils/promotionEngine';
 import { AppIconTile } from '../apps/AppIconTile';
+
+function safeLogoUrl(url?: string): string | undefined {
+  if (!url) return undefined;
+  const trimmed = url.trim();
+  if (/^https:\/\/[^\s]+$/i.test(trimmed)) return trimmed;
+  if (/^\/assets\/[^\s]+$/i.test(trimmed)) return trimmed;
+  return undefined;
+}
 
 interface DeveloperPromotionCenterProps {
   myApps: AppListing[];
@@ -110,9 +122,11 @@ export function DeveloperPromotionCenter({
   );
 
   // View toggle & create campaign state
-  const [subTab, setSubTab] = useState<'campaigns' | 'create' | 'payments'>(
+  const [subTab, setSubTab] = useState<'campaigns' | 'create' | 'payment' | 'payments'>(
     initialSubTab || 'campaigns',
   );
+  const paymentSectionRef = useRef<HTMLDivElement | null>(null);
+
   useEffect(() => {
     if (initialSubTab) setSubTab(initialSubTab);
   }, [initialSubTab]);
@@ -129,28 +143,38 @@ export function DeveloperPromotionCenter({
   const [creating, setCreating] = useState(false);
   const [createError, setCreateError] = useState<string | null>(null);
 
-  // Payment submission modal
+  // Unified payment submission step state
   const [payCampaign, setPayCampaign] = useState<PromotionCampaign | null>(null);
   const [resubmitPaymentRecord, setResubmitPaymentRecord] = useState<PromotionPayment | null>(null);
+  const [submittedConfirmation, setSubmittedConfirmation] = useState<PromotionPayment | null>(null);
   const [selectedMethodId, setSelectedMethodId] = useState<string>('');
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [transactionId, setTransactionId] = useState('');
+  const [paymentReference, setPaymentReference] = useState('');
   const [senderAccount, setSenderAccount] = useState('');
   const [paymentNote, setPaymentNote] = useState('');
   const [payError, setPayError] = useState<string | null>(null);
   const [submittingPay, setSubmittingPay] = useState(false);
+  const [brokenLogoIds, setBrokenLogoIds] = useState<Record<string, boolean>>({});
 
+  // Keep selected payment method synced when active gateways load
   const selectedMethodObj =
     activeMethods.find((m) => m.id === selectedMethodId) || activeMethods[0] || null;
 
-  const copyAccountNumber = async (id: string, acct: string) => {
+  const scrollToPaymentSection = () => {
+    window.setTimeout(() => {
+      paymentSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }, 60);
+  };
+
+  const copyValue = async (id: string, value: string, label = 'Account number') => {
     try {
-      await navigator.clipboard.writeText(acct);
+      await navigator.clipboard.writeText(value);
       setCopiedId(id);
-      notify('Account number copied to clipboard.', 'success');
+      notify(`${label} copied to clipboard.`, 'success');
       window.setTimeout(() => setCopiedId((cur) => (cur === id ? null : cur)), 2000);
     } catch {
-      notify('Copy the account number directly.', 'info');
+      notify(`Copy the ${label.toLowerCase()} directly.`, 'info');
     }
   };
 
@@ -201,6 +225,28 @@ export function DeveloperPromotionCenter({
     };
   }, [myCampaigns]);
 
+  const openPaymentStep = (campaign: PromotionCampaign, existingInfoReq?: PromotionPayment) => {
+    setPayCampaign(campaign);
+    setResubmitPaymentRecord(existingInfoReq || null);
+    setSubmittedConfirmation(null);
+    const matched =
+      (existingInfoReq?.paymentMethodId &&
+        activeMethods.find((m) => m.id === existingInfoReq.paymentMethodId)) ||
+      (existingInfoReq?.paymentMethodName &&
+        activeMethods.find((m) => m.name === existingInfoReq.paymentMethodName)) ||
+      (existingInfoReq?.paymentMethod &&
+        activeMethods.find((m) => m.name === existingInfoReq.paymentMethod)) ||
+      activeMethods[0];
+    setSelectedMethodId(matched?.id || '');
+    setTransactionId(existingInfoReq?.transactionId || '');
+    setPaymentReference(existingInfoReq?.paymentReference || '');
+    setSenderAccount(existingInfoReq?.senderAccount || '');
+    setPaymentNote(existingInfoReq?.note || '');
+    setPayError(null);
+    setSubTab('payment');
+    scrollToPaymentSection();
+  };
+
   const handleCreateCampaign = async (submitNow: boolean) => {
     setCreateError(null);
     if (!effectiveApp) {
@@ -234,39 +280,23 @@ export function DeveloperPromotionCenter({
         return;
       }
 
-      notify(
-        submitNow
-          ? `Campaign submitted for ${effectiveApp.name}. Complete manual payment to proceed.`
-          : `Saved draft campaign for ${effectiveApp.name}.`,
-        'success',
-      );
       setBannerHeadline('');
       setBannerSubtitle('');
       setBannerImageUrl('');
-      setSubTab('campaigns');
+
       if (submitNow) {
-        setPayCampaign(res.campaign);
-        setResubmitPaymentRecord(null);
+        notify(
+          `Package selected for ${effectiveApp.name}. Choose a payment method below to complete submission.`,
+          'success',
+        );
+        openPaymentStep(res.campaign);
+      } else {
+        notify(`Saved draft campaign for ${effectiveApp.name}.`, 'success');
+        setSubTab('campaigns');
       }
     } finally {
       setCreating(false);
     }
-  };
-
-  const openPaymentDialog = (campaign: PromotionCampaign, existingInfoReq?: PromotionPayment) => {
-    setPayCampaign(campaign);
-    setResubmitPaymentRecord(existingInfoReq || null);
-    const matched =
-      (existingInfoReq?.paymentMethodId &&
-        activeMethods.find((m) => m.id === existingInfoReq.paymentMethodId)) ||
-      (existingInfoReq?.paymentMethod &&
-        activeMethods.find((m) => m.name === existingInfoReq.paymentMethod)) ||
-      activeMethods[0];
-    setSelectedMethodId(matched?.id || '');
-    setTransactionId(existingInfoReq?.transactionId || '');
-    setSenderAccount(existingInfoReq?.senderAccount || '');
-    setPaymentNote(existingInfoReq?.note || '');
-    setPayError(null);
   };
 
   const handleSubmitPayment = async (e: FormEvent) => {
@@ -276,6 +306,21 @@ export function DeveloperPromotionCenter({
       setPayError('No active payment method is configured by administrators yet.');
       return;
     }
+
+    const validation = validatePaymentSubmissionInput({
+      method: selectedMethodObj,
+      transactionId,
+      paymentReference,
+      senderAccount,
+      note: paymentNote,
+      existingPayments: myPayments,
+      ignorePaymentId: resubmitPaymentRecord?.id,
+    });
+    if (!validation.ok) {
+      setPayError(validation.error);
+      return;
+    }
+
     setPayError(null);
     setSubmittingPay(true);
     try {
@@ -284,17 +329,19 @@ export function DeveloperPromotionCenter({
         ? await resubmitPaymentInfo(resubmitPaymentRecord.id, {
             paymentMethodId: selectedMethodObj.id,
             paymentMethod: methodDisplay,
-            transactionId,
-            senderAccount,
-            note: paymentNote,
+            transactionId: validation.cleanTxnId,
+            paymentReference: validation.cleanReference,
+            senderAccount: validation.cleanSender,
+            note: validation.cleanNote,
           })
         : await submitPaymentProof({
             campaignId: payCampaign.id,
             paymentMethodId: selectedMethodObj.id,
             paymentMethod: methodDisplay,
-            transactionId,
-            senderAccount,
-            note: paymentNote,
+            transactionId: validation.cleanTxnId,
+            paymentReference: validation.cleanReference,
+            senderAccount: validation.cleanSender,
+            note: validation.cleanNote,
           });
 
       if (!res.ok) {
@@ -303,11 +350,18 @@ export function DeveloperPromotionCenter({
       }
 
       notify(
-        'Payment information submitted. Awaiting Admin verification and campaign approval.',
+        'Payment submitted with status PENDING_VERIFICATION. Awaiting Admin verification.',
         'success',
       );
-      setPayCampaign(null);
+      if (res.payment) {
+        setSubmittedConfirmation(res.payment);
+      }
+      setTransactionId('');
+      setPaymentReference('');
+      setSenderAccount('');
+      setPaymentNote('');
       setResubmitPaymentRecord(null);
+      scrollToPaymentSection();
     } finally {
       setSubmittingPay(false);
     }
@@ -591,7 +645,7 @@ export function DeveloperPromotionCenter({
                     className="gold-button px-5 py-2.5 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 disabled:opacity-50"
                   >
                     <Send className="w-3.5 h-3.5" />
-                    <span>Submit Promotion Request</span>
+                    <span>{creating ? 'Opening Payment...' : 'Buy Package & Continue'}</span>
                   </button>
                 </div>
               </div>
@@ -649,46 +703,54 @@ export function DeveloperPromotionCenter({
               <p className="text-xs text-[#A8A8B3] leading-relaxed">{settings.defaultInstructions}</p>
               {activeMethods.length > 0 ? (
                 <div className="space-y-2.5">
-                  {activeMethods.map((m) => (
-                    <div key={m.id} className="glass-subtle rounded-2xl p-3.5 space-y-2">
-                      <div className="flex items-center justify-between gap-2">
-                        <div className="flex items-center gap-2.5 min-w-0">
-                          {m.logoUrl ? (
-                            <img
-                              src={m.logoUrl}
-                              alt={m.name}
-                              className="w-7 h-7 rounded-lg object-cover border border-white/15 shrink-0"
-                            />
-                          ) : (
-                            <span className="w-7 h-7 rounded-lg bg-[#D9A438]/20 border border-[#F4CF6A]/40 text-[11px] font-bold text-[#F4CF6A] flex items-center justify-center shrink-0">
-                              {m.name.slice(0, 2).toUpperCase()}
-                            </span>
-                          )}
-                          <div className="min-w-0">
-                            <p className="text-xs font-semibold text-[#F7F7FA] truncate">{m.name}</p>
-                            <p className="text-[10px] text-[#A8A8B3] capitalize">
-                              {m.accountType} · {m.supportedPaymentType}
-                            </p>
+                  {activeMethods.map((m) => {
+                    const logo = safeLogoUrl(m.logoUrl);
+                    const showLogo = logo && !brokenLogoIds[m.id];
+                    return (
+                      <div key={m.id} className="glass-subtle rounded-2xl p-3.5 space-y-2">
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-2.5 min-w-0">
+                            {showLogo ? (
+                              <img
+                                src={logo}
+                                alt={m.name}
+                                referrerPolicy="no-referrer"
+                                onError={() =>
+                                  setBrokenLogoIds((prev) => ({ ...prev, [m.id]: true }))
+                                }
+                                className="w-7 h-7 rounded-lg object-cover border border-white/15 shrink-0"
+                              />
+                            ) : (
+                              <span className="w-7 h-7 rounded-lg bg-[#D9A438]/20 border border-[#F4CF6A]/40 text-[11px] font-bold text-[#F4CF6A] flex items-center justify-center shrink-0">
+                                {m.name.slice(0, 2).toUpperCase()}
+                              </span>
+                            )}
+                            <div className="min-w-0">
+                              <p className="text-xs font-semibold text-[#F7F7FA] truncate">{m.name}</p>
+                              <p className="text-[10px] text-[#A8A8B3] capitalize">
+                                {m.accountType} · {m.supportedPaymentType}
+                              </p>
+                            </div>
                           </div>
+                          <button
+                            type="button"
+                            onClick={() => void copyValue(m.id, m.accountNumber, `${m.name} number`)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white/[0.06] border border-white/12 text-[11px] font-mono text-[#F4CF6A] hover:border-[#F4CF6A]/50 shrink-0"
+                          >
+                            <span>{m.accountNumber}</span>
+                            {copiedId === m.id ? (
+                              <Check className="w-3 h-3 text-emerald-300" />
+                            ) : (
+                              <Copy className="w-3 h-3" />
+                            )}
+                          </button>
                         </div>
-                        <button
-                          type="button"
-                          onClick={() => void copyAccountNumber(m.id, m.accountNumber)}
-                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white/[0.06] border border-white/12 text-[11px] font-mono text-[#F4CF6A] hover:border-[#F4CF6A]/50 shrink-0"
-                        >
-                          <span>{m.accountNumber}</span>
-                          {copiedId === m.id ? (
-                            <Check className="w-3 h-3 text-emerald-300" />
-                          ) : (
-                            <Copy className="w-3 h-3" />
-                          )}
-                        </button>
+                        {m.instructions && (
+                          <p className="text-[11px] text-[#A8A8B3] leading-relaxed">{m.instructions}</p>
+                        )}
                       </div>
-                      {m.instructions && (
-                        <p className="text-[11px] text-[#A8A8B3] leading-relaxed">{m.instructions}</p>
-                      )}
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
               ) : (
                 <div className="glass-subtle rounded-2xl p-4 text-xs text-[#A8A8B3]">
@@ -808,11 +870,11 @@ export function DeveloperPromotionCenter({
                           {(camp.status === 'pending_payment' || Boolean(linkedInfoPayment)) && (
                             <button
                               type="button"
-                              onClick={() => openPaymentDialog(camp, linkedInfoPayment)}
+                              onClick={() => openPaymentStep(camp, linkedInfoPayment)}
                               className="gold-button px-3 py-1.5 rounded-lg text-[11px] font-semibold inline-flex items-center gap-1"
                             >
                               <Receipt className="w-3 h-3" />
-                              <span>{linkedInfoPayment ? 'Update Payment Info' : 'Submit Payment'}</span>
+                              <span>{linkedInfoPayment ? 'Update Payment Info' : 'Pay Now'}</span>
                             </button>
                           )}
 
@@ -887,15 +949,474 @@ export function DeveloperPromotionCenter({
         </section>
       )}
 
-      {/* Sub-view 3: Payment History */}
+      {/* Sub-view 3: Unified Automatic Payment Redirect & Transaction Submission */}
+      {subTab === 'payment' && (
+        <div ref={paymentSectionRef} className="space-y-5 scroll-mt-24">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <button
+              type="button"
+              onClick={() => setSubTab(submittedConfirmation ? 'campaigns' : 'create')}
+              className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#A8A8B3] hover:text-[#F7F7FA]"
+            >
+              <ArrowLeft className="w-3.5 h-3.5" />
+              <span>{submittedConfirmation ? 'Back to My Campaigns' : 'Back to Package Selection'}</span>
+            </button>
+            <div className="flex flex-wrap items-center gap-2 text-[11px] text-[#A8A8B3]">
+              <span className="text-[#F4CF6A] font-semibold">1. Package</span>
+              <span>→</span>
+              <span className={!submittedConfirmation ? 'text-[#F4CF6A] font-semibold' : ''}>
+                2. Payment Method
+              </span>
+              <span>→</span>
+              <span className={!submittedConfirmation ? 'text-[#F4CF6A] font-semibold' : ''}>
+                3. Transaction ID
+              </span>
+              <span>→</span>
+              <span className={submittedConfirmation ? 'text-emerald-300 font-semibold' : ''}>
+                4. Pending Verification
+              </span>
+            </div>
+          </div>
+
+          {!payCampaign ? (
+            <div className="glass-panel rounded-3xl p-8 text-center space-y-3">
+              <CreditCard className="w-7 h-7 text-[#F4CF6A] mx-auto" />
+              <p className="text-sm font-semibold text-[#F7F7FA]">No campaign selected for payment</p>
+              <p className="text-xs text-[#A8A8B3]">
+                Choose a promotion package and click &ldquo;Buy Package &amp; Continue&rdquo; to open payment methods automatically.
+              </p>
+              <button
+                type="button"
+                onClick={() => setSubTab('create')}
+                className="gold-button px-4 py-2 rounded-xl text-xs font-semibold"
+              >
+                Choose Promotion Package
+              </button>
+            </div>
+          ) : submittedConfirmation ? (
+            /* Confirmation Card after successful payment submission */
+            <section className="gold-rimmed-panel rounded-3xl p-5 sm:p-7 space-y-5 max-w-2xl mx-auto">
+              <div className="flex items-start gap-3">
+                <div className="w-10 h-10 rounded-2xl bg-emerald-500/15 border border-emerald-400/35 flex items-center justify-center shrink-0">
+                  <CheckCircle2 className="w-5 h-5 text-emerald-300" />
+                </div>
+                <div className="space-y-1 min-w-0">
+                  <p className="text-xs font-semibold text-emerald-300 uppercase tracking-wider">
+                    Payment Submitted Successfully
+                  </p>
+                  <h3 className="text-lg sm:text-xl font-semibold text-[#F7F7FA]">
+                    Awaiting Admin Verification
+                  </h3>
+                  <p className="text-xs text-[#A8A8B3] leading-relaxed">
+                    Your payment details have been recorded. Your promotion will{' '}
+                    <span className="text-[#F7F7FA] font-medium">not activate immediately</span> — an Admin must verify the transaction and confirm campaign approval and schedule first.
+                  </p>
+                </div>
+              </div>
+
+              {(() => {
+                const snap = resolvePaymentSnapshotDisplay(submittedConfirmation);
+                return (
+                  <div className="glass-subtle rounded-2xl p-4 space-y-2.5 text-xs">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[#A8A8B3]">Payment Record ID</span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void copyValue(
+                            submittedConfirmation.id,
+                            submittedConfirmation.id,
+                            'Payment Record ID',
+                          )
+                        }
+                        className="inline-flex items-center gap-1 font-mono text-[#F4CF6A] hover:underline"
+                      >
+                        <span>{submittedConfirmation.id}</span>
+                        {copiedId === submittedConfirmation.id ? (
+                          <Check className="w-3 h-3 text-emerald-300" />
+                        ) : (
+                          <Copy className="w-3 h-3" />
+                        )}
+                      </button>
+                    </div>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[#A8A8B3]">Payment Status</span>
+                      <StatusPill
+                        label={formatPaymentStatusCode(submittedConfirmation.status)}
+                        tone="gold"
+                      />
+                    </div>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[#A8A8B3]">Campaign ID</span>
+                      <span className="font-mono text-[#F7F7FA]">{submittedConfirmation.campaignId}</span>
+                    </div>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[#A8A8B3]">Selected Package</span>
+                      <span className="text-[#F7F7FA] font-semibold">
+                        {submittedConfirmation.packageName}
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[#A8A8B3]">Payment Method</span>
+                      <span className="text-[#F7F7FA]">
+                        {snap.methodName} ({snap.accountType})
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[#A8A8B3]">Account Number</span>
+                      <span className="font-mono text-[#F7F7FA]">{snap.accountNumber}</span>
+                    </div>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[#A8A8B3]">Transaction ID</span>
+                      <span className="font-mono font-semibold text-[#F4CF6A]">
+                        {submittedConfirmation.transactionId}
+                      </span>
+                    </div>
+                    {submittedConfirmation.paymentReference && (
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[#A8A8B3]">Payment Reference</span>
+                        <span className="text-[#F7F7FA]">{submittedConfirmation.paymentReference}</span>
+                      </div>
+                    )}
+                    <div className="flex items-center justify-between gap-2 pt-2 border-t border-white/[0.08]">
+                      <span className="text-[#A8A8B3] font-semibold">Submitted Amount</span>
+                      <span className="text-base font-bold text-[#F4CF6A] tabular-nums">
+                        {snap.submittedAmount} {submittedConfirmation.currency}
+                      </span>
+                    </div>
+                  </div>
+                );
+              })()}
+
+              <div className="flex flex-wrap items-center justify-end gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => setSubTab('payments')}
+                  className="px-4 py-2.5 rounded-xl border border-white/15 text-xs font-semibold text-[#F7F7FA] hover:border-white/35"
+                >
+                  View Payment History
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSubTab('campaigns')}
+                  className="gold-button px-5 py-2.5 rounded-xl text-xs font-semibold"
+                >
+                  Go to My Campaigns
+                </button>
+              </div>
+            </section>
+          ) : (
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+              {/* Left: Dynamic Payment Method Selection */}
+              <section className="lg:col-span-6 glass-panel rounded-3xl p-5 sm:p-6 space-y-4">
+                <div className="space-y-1">
+                  <div className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-[#F4CF6A] uppercase tracking-wider">
+                    <CreditCard className="w-3.5 h-3.5" />
+                    <span>Step 2 · Choose Payment Method</span>
+                  </div>
+                  <h3 className="text-lg font-semibold text-[#F7F7FA]">
+                    Active Payment Gateways
+                  </h3>
+                  <p className="text-xs text-[#A8A8B3]">
+                    Only payment methods enabled by platform administrators appear below. Tap a gateway to select it and view its payment instructions.
+                  </p>
+                </div>
+
+                {activeMethods.length > 0 ? (
+                  <div className="space-y-3">
+                    {activeMethods.map((m) => {
+                      const isSelected = selectedMethodObj?.id === m.id;
+                      const logo = safeLogoUrl(m.logoUrl);
+                      const showLogo = logo && !brokenLogoIds[m.id];
+                      return (
+                        <button
+                          key={m.id}
+                          type="button"
+                          aria-pressed={isSelected}
+                          onClick={() => {
+                            setSelectedMethodId(m.id);
+                            setPayError(null);
+                          }}
+                          className={`w-full text-left rounded-2xl p-4 border transition-all space-y-2.5 ${
+                            isSelected
+                              ? 'gold-rimmed-panel ring-1 ring-[#F4CF6A]/40'
+                              : 'glass-subtle hover:border-white/25'
+                          }`}
+                        >
+                          <div className="flex items-start justify-between gap-3">
+                            <div className="flex items-center gap-3 min-w-0">
+                              {showLogo ? (
+                                <img
+                                  src={logo}
+                                  alt={m.name}
+                                  referrerPolicy="no-referrer"
+                                  onError={() =>
+                                    setBrokenLogoIds((prev) => ({ ...prev, [m.id]: true }))
+                                  }
+                                  className="w-10 h-10 rounded-xl object-cover border border-white/15 shrink-0"
+                                />
+                              ) : (
+                                <span className="w-10 h-10 rounded-xl bg-[#D9A438]/20 border border-[#F4CF6A]/40 text-xs font-bold text-[#F4CF6A] flex items-center justify-center shrink-0">
+                                  {m.name.slice(0, 2).toUpperCase()}
+                                </span>
+                              )}
+                              <div className="min-w-0">
+                                <p className="text-sm font-semibold text-[#F7F7FA] truncate">
+                                  {m.name}
+                                </p>
+                                <p className="text-[11px] text-[#A8A8B3] capitalize">
+                                  {m.accountType} · {m.supportedPaymentType}
+                                </p>
+                              </div>
+                            </div>
+                            <span
+                              className={`shrink-0 px-2 py-0.5 rounded-md text-[10px] font-semibold border ${
+                                isSelected
+                                  ? 'bg-[#D9A438]/20 border-[#F4CF6A]/50 text-[#F4CF6A]'
+                                  : 'bg-white/[0.04] border-white/10 text-[#A8A8B3]'
+                              }`}
+                            >
+                              {isSelected ? 'Selected' : 'Select'}
+                            </span>
+                          </div>
+
+                          <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-white/[0.06] text-xs">
+                            <span className="text-[#A8A8B3]">Account Number</span>
+                            <span
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                void copyValue(m.id, m.accountNumber, `${m.name} account number`);
+                              }}
+                              role="button"
+                              tabIndex={0}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter' || e.key === ' ') {
+                                  e.preventDefault();
+                                  e.stopPropagation();
+                                  void copyValue(m.id, m.accountNumber, `${m.name} account number`);
+                                }
+                              }}
+                              className="inline-flex items-center gap-1.5 font-mono font-semibold text-[#F4CF6A] hover:underline"
+                            >
+                              <span>{m.accountNumber}</span>
+                              {copiedId === m.id ? (
+                                <Check className="w-3.5 h-3.5 text-emerald-300" />
+                              ) : (
+                                <Copy className="w-3.5 h-3.5" />
+                              )}
+                            </span>
+                          </div>
+
+                          {m.instructions && (
+                            <p className="text-[11px] text-[#A8A8B3] leading-relaxed">
+                              {m.instructions}
+                            </p>
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+                ) : (
+                  <div className="glass-subtle rounded-2xl p-5 text-xs text-rose-300 space-y-1">
+                    <p className="font-semibold">No active payment methods available</p>
+                    <p className="text-[#A8A8B3]">
+                      An administrator must enable at least one payment gateway in Admin Payment Settings before payments can be submitted.
+                    </p>
+                  </div>
+                )}
+              </section>
+
+              {/* Right: Transaction Code Submission Form */}
+              <section className="lg:col-span-6 glass-panel rounded-3xl p-5 sm:p-6 space-y-4">
+                <div className="space-y-1">
+                  <div className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-[#F4CF6A] uppercase tracking-wider">
+                    <ShieldCheck className="w-3.5 h-3.5" />
+                    <span>
+                      {resubmitPaymentRecord
+                        ? 'Update Payment Submission'
+                        : 'Step 3 · Submit Transaction ID'}
+                    </span>
+                  </div>
+                  <h3 className="text-lg font-semibold text-[#F7F7FA]">
+                    Complete Payment &amp; Submit Code
+                  </h3>
+                </div>
+
+                {/* Selected Package + Campaign + Selected Method Summary */}
+                <div className="gold-rimmed-panel rounded-2xl p-4 space-y-2 text-xs">
+                  <div className="flex justify-between gap-2">
+                    <span className="text-[#A8A8B3]">Selected Package</span>
+                    <span className="font-semibold text-[#F7F7FA]">{payCampaign.packageName}</span>
+                  </div>
+                  <div className="flex justify-between gap-2">
+                    <span className="text-[#A8A8B3]">Campaign ID</span>
+                    <span className="font-mono text-[#F7F7FA] break-all text-right">
+                      {payCampaign.id}
+                    </span>
+                  </div>
+                  <div className="flex justify-between gap-2">
+                    <span className="text-[#A8A8B3]">App</span>
+                    <span className="text-[#F7F7FA]">{payCampaign.appName}</span>
+                  </div>
+                  <div className="flex justify-between gap-2">
+                    <span className="text-[#A8A8B3]">Selected Method</span>
+                    <span className="font-semibold text-[#F7F7FA]">
+                      {selectedMethodObj
+                        ? `${selectedMethodObj.name} (${selectedMethodObj.accountType})`
+                        : '—'}
+                    </span>
+                  </div>
+                  <div className="flex justify-between gap-2">
+                    <span className="text-[#A8A8B3]">Payment Account Number</span>
+                    {selectedMethodObj ? (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void copyValue(
+                            `summary-${selectedMethodObj.id}`,
+                            selectedMethodObj.accountNumber,
+                            `${selectedMethodObj.name} number`,
+                          )
+                        }
+                        className="inline-flex items-center gap-1 font-mono font-semibold text-[#F4CF6A] hover:underline"
+                      >
+                        <span>{selectedMethodObj.accountNumber}</span>
+                        {copiedId === `summary-${selectedMethodObj.id}` ? (
+                          <Check className="w-3 h-3 text-emerald-300" />
+                        ) : (
+                          <Copy className="w-3 h-3" />
+                        )}
+                      </button>
+                    ) : (
+                      <span className="text-[#74747F]">—</span>
+                    )}
+                  </div>
+                  <div className="flex justify-between items-center gap-2 pt-2 border-t border-white/[0.08]">
+                    <span className="font-semibold text-[#F7F7FA]">Package Price</span>
+                    <span className="text-lg font-bold text-[#F4CF6A] tabular-nums">
+                      {payCampaign.price} {payCampaign.currency}
+                    </span>
+                  </div>
+                </div>
+
+                {/* Clear instructions box */}
+                <div className="glass-subtle rounded-2xl p-3.5 text-[11px] text-[#A8A8B3] leading-relaxed space-y-1">
+                  <p className="font-semibold text-[#F7F7FA]">Payment Instructions</p>
+                  <p>
+                    {selectedMethodObj?.instructions || settings.defaultInstructions}
+                  </p>
+                  <p className="text-[#F4CF6A]/90">
+                    Send the exact amount above using the displayed account information, then enter the correct Transaction ID below. A snapshot of these payment details is permanently saved with your receipt.
+                  </p>
+                </div>
+
+                <form onSubmit={handleSubmitPayment} className="space-y-3.5">
+                  <div className="space-y-1.5">
+                    <label htmlFor="pay-txn" className="block text-xs font-medium text-[#A8A8B3]">
+                      Transaction ID / Transaction Code *
+                    </label>
+                    <input
+                      id="pay-txn"
+                      type="text"
+                      required
+                      maxLength={120}
+                      value={transactionId}
+                      onChange={(e) => {
+                        setTransactionId(e.target.value);
+                        if (payError) setPayError(null);
+                      }}
+                      placeholder="e.g. TXN98A42C19"
+                      className="glass-input w-full rounded-xl px-3.5 py-2.5 text-sm font-mono"
+                    />
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <label htmlFor="pay-ref" className="block text-xs font-medium text-[#A8A8B3]">
+                      Payment Reference (optional)
+                    </label>
+                    <input
+                      id="pay-ref"
+                      type="text"
+                      maxLength={120}
+                      value={paymentReference}
+                      onChange={(e) => setPaymentReference(e.target.value)}
+                      placeholder="Optional reference used during transfer"
+                      className="glass-input w-full rounded-xl px-3.5 py-2.5 text-sm"
+                    />
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <label htmlFor="pay-sender" className="block text-xs font-medium text-[#A8A8B3]">
+                      Sender Account / Phone (optional)
+                    </label>
+                    <input
+                      id="pay-sender"
+                      type="text"
+                      maxLength={80}
+                      value={senderAccount}
+                      onChange={(e) => setSenderAccount(e.target.value)}
+                      placeholder="Account number you paid from"
+                      className="glass-input w-full rounded-xl px-3.5 py-2.5 text-sm font-mono"
+                    />
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <label htmlFor="pay-note" className="block text-xs font-medium text-[#A8A8B3]">
+                      Note for Admin (optional)
+                    </label>
+                    <textarea
+                      id="pay-note"
+                      rows={2}
+                      maxLength={500}
+                      value={paymentNote}
+                      onChange={(e) => setPaymentNote(e.target.value)}
+                      placeholder="Any helpful details for verification..."
+                      className="glass-input w-full rounded-xl px-3.5 py-2 text-xs resize-none"
+                    />
+                  </div>
+
+                  {payError && (
+                    <p
+                      role="alert"
+                      className="rounded-xl border border-rose-400/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-300"
+                    >
+                      {payError}
+                    </p>
+                  )}
+
+                  <div className="flex flex-wrap items-center justify-end gap-3 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => setSubTab('campaigns')}
+                      className="px-4 py-2.5 rounded-xl border border-white/15 text-xs text-[#A8A8B3] hover:text-[#F7F7FA]"
+                    >
+                      Pay Later
+                    </button>
+                    <button
+                      type="submit"
+                      disabled={submittingPay || !selectedMethodObj}
+                      className="gold-button px-5 py-2.5 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 disabled:opacity-50"
+                    >
+                      <CheckCircle2 className="w-3.5 h-3.5" />
+                      <span>{submittingPay ? 'Submitting...' : 'Submit Payment'}</span>
+                    </button>
+                  </div>
+                </form>
+              </section>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Sub-view 4: Payment History (reads immutable historical snapshots) */}
       {subTab === 'payments' && (
         <section className="glass-panel rounded-3xl overflow-x-auto">
           {myPayments.length > 0 ? (
-            <table className="w-full text-left text-xs sm:text-sm min-w-[780px]">
+            <table className="w-full text-left text-xs sm:text-sm min-w-[860px]">
               <thead className="border-b border-white/[0.08] text-xs text-[#74747F]">
                 <tr>
-                  <th className="py-3.5 px-5 font-medium">Campaign & App</th>
-                  <th className="py-3.5 px-4 font-medium">Method & Txn ID</th>
+                  <th className="py-3.5 px-5 font-medium">Payment Record &amp; Campaign</th>
+                  <th className="py-3.5 px-4 font-medium">Payment Snapshot &amp; Txn ID</th>
                   <th className="py-3.5 px-4 font-medium">Amount</th>
                   <th className="py-3.5 px-4 font-medium">Submitted (Asia/Dhaka)</th>
                   <th className="py-3.5 px-4 font-medium">Status</th>
@@ -905,19 +1426,40 @@ export function DeveloperPromotionCenter({
               <tbody className="divide-y divide-white/[0.06]">
                 {myPayments.map((pay) => {
                   const meta = getPaymentStatusMeta(pay.status);
+                  const snap = resolvePaymentSnapshotDisplay(pay);
                   const linkedCamp = myCampaigns.find((c) => c.id === pay.campaignId);
                   return (
-                    <tr key={pay.id} className="hover:bg-white/[0.02]">
+                    <tr key={pay.id} className="hover:bg-white/[0.02] align-top">
                       <td className="py-3.5 px-5">
-                        <p className="font-semibold text-[#F7F7FA]">{pay.appName}</p>
-                        <p className="font-mono text-[10px] text-[#74747F]">{pay.campaignId}</p>
+                        <p className="font-semibold text-[#F7F7FA]">
+                          {pay.appName} · {pay.packageName}
+                        </p>
+                        <p className="font-mono text-[10px] text-[#F4CF6A]">ID: {pay.id}</p>
+                        <p className="font-mono text-[10px] text-[#74747F]">
+                          Camp: {pay.campaignId}
+                        </p>
                       </td>
                       <td className="py-3.5 px-4">
-                        <p className="text-[#F7F7FA]">{pay.paymentMethod}</p>
-                        <p className="font-mono text-xs text-[#F4CF6A]">{pay.transactionId}</p>
+                        <p className="text-[#F7F7FA] font-medium">
+                          {snap.methodName}
+                          {snap.accountType !== '—' ? ` (${snap.accountType})` : ''}
+                        </p>
+                        {snap.accountNumber !== '—' && (
+                          <p className="font-mono text-[11px] text-[#A8A8B3]">
+                            Acct: {snap.accountNumber}
+                          </p>
+                        )}
+                        <p className="font-mono text-xs text-[#F4CF6A] font-semibold">
+                          {pay.transactionId}
+                        </p>
+                        {pay.paymentReference && (
+                          <p className="text-[10px] text-[#74747F]">
+                            Ref: {pay.paymentReference}
+                          </p>
+                        )}
                       </td>
                       <td className="py-3.5 px-4 font-semibold text-[#F7F7FA] tabular-nums">
-                        {pay.amount} {pay.currency}
+                        {snap.submittedAmount} {pay.currency}
                       </td>
                       <td className="py-3.5 px-4 text-xs text-[#A8A8B3] tabular-nums">
                         {formatDhakaDateTime(pay.submittedAt)}
@@ -925,13 +1467,19 @@ export function DeveloperPromotionCenter({
                       <td className="py-3.5 px-4">
                         <StatusPill label={meta.label} tone={meta.tone} />
                       </td>
-                      <td className="py-3.5 px-5 text-right text-xs text-[#A8A8B3]">
-                        <span>{pay.rejectionReason || pay.adminNote || '—'}</span>
+                      <td className="py-3.5 px-5 text-right text-xs">
+                        {pay.rejectionReason ? (
+                          <p className="text-rose-300 font-medium max-w-[240px] ml-auto">
+                            Rejected: {pay.rejectionReason}
+                          </p>
+                        ) : (
+                          <span className="text-[#A8A8B3]">{pay.adminNote || '—'}</span>
+                        )}
                         {pay.status === 'needs_info' && linkedCamp && (
                           <button
                             type="button"
-                            onClick={() => openPaymentDialog(linkedCamp, pay)}
-                            className="ml-2 text-[#F4CF6A] hover:underline font-semibold"
+                            onClick={() => openPaymentStep(linkedCamp, pay)}
+                            className="mt-1 inline-block text-[#F4CF6A] hover:underline font-semibold"
                           >
                             Update Proof
                           </button>
@@ -948,202 +1496,6 @@ export function DeveloperPromotionCenter({
             </div>
           )}
         </section>
-      )}
-
-      {/* Manual Payment Submission Modal */}
-      {payCampaign && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-sm"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="promo-pay-title"
-        >
-          <div className="glass-panel rounded-3xl w-full max-w-lg p-6 space-y-5 max-h-[90vh] overflow-y-auto">
-            <div className="flex items-start justify-between gap-4">
-              <div>
-                <h3 id="promo-pay-title" className="text-lg font-semibold text-[#F7F7FA]">
-                  {resubmitPaymentRecord ? 'Update Payment Information' : 'Submit Manual Payment Proof'}
-                </h3>
-                <p className="text-xs text-[#A8A8B3] mt-0.5">
-                  Submitting a Transaction ID does not activate your campaign automatically. Admin verification is required.
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setPayCampaign(null)}
-                aria-label="Close payment modal"
-                className="text-[#74747F] hover:text-[#F7F7FA]"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-
-            <div className="gold-rimmed-panel rounded-2xl p-4 space-y-1.5 text-xs">
-              <div className="flex justify-between gap-2">
-                <span className="text-[#A8A8B3]">Campaign ID</span>
-                <span className="font-mono text-[#F7F7FA]">{payCampaign.id}</span>
-              </div>
-              <div className="flex justify-between gap-2">
-                <span className="text-[#A8A8B3]">App & Package</span>
-                <span className="text-[#F7F7FA]">
-                  {payCampaign.appName} · {payCampaign.packageName}
-                </span>
-              </div>
-              <div className="flex justify-between gap-2">
-                <span className="text-[#A8A8B3]">Required Amount</span>
-                <span className="font-bold text-[#F4CF6A] tabular-nums">
-                  {payCampaign.price} {payCampaign.currency}
-                </span>
-              </div>
-            </div>
-
-            {/* Active Payment Gateways */}
-            <div className="glass-subtle rounded-2xl p-4 space-y-2.5 text-xs">
-              <p className="font-semibold text-[#F7F7FA]">Active Payment Channels</p>
-              {activeMethods.length > 0 ? (
-                <div className="space-y-2">
-                  {activeMethods.map((m) => (
-                    <div
-                      key={m.id}
-                      className={`rounded-xl p-2.5 border transition-colors ${
-                        selectedMethodObj?.id === m.id
-                          ? 'border-[#F4CF6A]/50 bg-[#D9A438]/10'
-                          : 'border-white/10 bg-white/[0.02]'
-                      }`}
-                    >
-                      <div className="flex items-center justify-between gap-2">
-                        <div className="flex items-center gap-2 min-w-0">
-                          {m.logoUrl ? (
-                            <img
-                              src={m.logoUrl}
-                              alt={m.name}
-                              className="w-6 h-6 rounded object-cover shrink-0"
-                            />
-                          ) : null}
-                          <span className="font-semibold text-[#F7F7FA] truncate">
-                            {m.name} ({m.accountType} · {m.supportedPaymentType})
-                          </span>
-                        </div>
-                        <button
-                          type="button"
-                          onClick={() => void copyAccountNumber(m.id, m.accountNumber)}
-                          className="inline-flex items-center gap-1 font-mono text-[#F4CF6A] hover:underline shrink-0"
-                        >
-                          <span>{m.accountNumber}</span>
-                          {copiedId === m.id ? (
-                            <Check className="w-3 h-3 text-emerald-300" />
-                          ) : (
-                            <Copy className="w-3 h-3" />
-                          )}
-                        </button>
-                      </div>
-                      {m.instructions && (
-                        <p className="text-[11px] text-[#A8A8B3] mt-1">{m.instructions}</p>
-                      )}
-                    </div>
-                  ))}
-                </div>
-              ) : (
-                <p className="text-rose-300 text-[11px]">
-                  No active payment gateways are configured yet. Please contact platform administrators.
-                </p>
-              )}
-            </div>
-
-            <form onSubmit={handleSubmitPayment} className="space-y-4">
-              <div className="space-y-1.5">
-                <label htmlFor="pay-method" className="block text-xs font-medium text-[#A8A8B3]">
-                  Select Payment Method *
-                </label>
-                <select
-                  id="pay-method"
-                  value={selectedMethodObj?.id || ''}
-                  onChange={(e) => setSelectedMethodId(e.target.value)}
-                  disabled={activeMethods.length === 0}
-                  className="glass-input w-full rounded-xl px-3 py-2.5 text-sm disabled:opacity-50"
-                >
-                  {activeMethods.length === 0 ? (
-                    <option value="" className="bg-[#121216]">
-                      No active methods configured
-                    </option>
-                  ) : (
-                    activeMethods.map((m) => (
-                      <option key={m.id} value={m.id} className="bg-[#121216]">
-                        {m.name} — {m.accountNumber} ({m.accountType} · {m.supportedPaymentType})
-                      </option>
-                    ))
-                  )}
-                </select>
-              </div>
-
-              <div className="space-y-1.5">
-                <label htmlFor="pay-txn" className="block text-xs font-medium text-[#A8A8B3]">
-                  Transaction ID *
-                </label>
-                <input
-                  id="pay-txn"
-                  type="text"
-                  value={transactionId}
-                  onChange={(e) => setTransactionId(e.target.value)}
-                  placeholder="e.g. TXN98A42C19"
-                  className="glass-input w-full rounded-xl px-3 py-2.5 text-sm font-mono"
-                />
-              </div>
-
-              <div className="space-y-1.5">
-                <label htmlFor="pay-sender" className="block text-xs font-medium text-[#A8A8B3]">
-                  Sender Account / Phone (optional)
-                </label>
-                <input
-                  id="pay-sender"
-                  type="text"
-                  value={senderAccount}
-                  onChange={(e) => setSenderAccount(e.target.value)}
-                  placeholder="Sender wallet or reference number"
-                  className="glass-input w-full rounded-xl px-3 py-2.5 text-sm font-mono"
-                />
-              </div>
-
-              <div className="space-y-1.5">
-                <label htmlFor="pay-note" className="block text-xs font-medium text-[#A8A8B3]">
-                  Reference Note (optional)
-                </label>
-                <textarea
-                  id="pay-note"
-                  rows={2}
-                  value={paymentNote}
-                  onChange={(e) => setPaymentNote(e.target.value)}
-                  placeholder="Any helpful details for verification..."
-                  className="glass-input w-full rounded-xl px-3 py-2 text-xs resize-none"
-                />
-              </div>
-
-              {payError && (
-                <p role="alert" className="text-xs text-rose-400">
-                  {payError}
-                </p>
-              )}
-
-              <div className="flex items-center justify-end gap-3 pt-1">
-                <button
-                  type="button"
-                  onClick={() => setPayCampaign(null)}
-                  className="px-4 py-2 text-xs text-[#A8A8B3] hover:text-[#F7F7FA]"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  disabled={submittingPay || activeMethods.length === 0}
-                  className="gold-button px-5 py-2.5 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 disabled:opacity-50"
-                >
-                  <CheckCircle2 className="w-3.5 h-3.5" />
-                  <span>{submittingPay ? 'Submitting...' : 'Submit Payment Proof'}</span>
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
       )}
     </div>
   );

@@ -1,19 +1,28 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import type { AppListing } from '../types/app';
-import type { PromotionCampaign, PromotionPayment } from '../types/promotion';
+import type {
+  PaymentMethodRecord,
+  PromotionCampaign,
+  PromotionPayment,
+} from '../types/promotion';
 import {
   DEFAULT_PROMOTION_PLACEMENTS,
   DEFAULT_PROMOTION_SETTINGS,
+  buildPaymentSnapshot,
+  buildTransactionClaimKey,
   computeAdminPromotionSummary,
   computeCtr,
   computeEndDateIso,
   computeScheduledTransition,
   dhakaLocalToUtcIso,
   filterActiveSponsoredForPlacement,
+  formatPaymentStatusCode,
   getPaymentStatusMeta,
   isCampaignCurrentlyLive,
+  resolvePaymentSnapshotDisplay,
   toDhakaDatetimeLocalValue,
+  validatePaymentSubmissionInput,
 } from './promotionEngine';
 
 function makeApp(overrides: Partial<AppListing> = {}): AppListing {
@@ -317,6 +326,153 @@ describe('promotionEngine', () => {
     ];
     const summary = computeAdminPromotionSummary([], payments, now);
     assert.equal(summary.totalVerifiedRevenue, 0);
+    assert.equal(summary.pendingPayments, 1);
+  });
+
+  it('captures immutable payment snapshots and preserves old values even after gateway edits', () => {
+    const gateway: PaymentMethodRecord = {
+      id: 'pm-bkash-1',
+      name: 'bKash',
+      methodKey: 'bkash',
+      logoUrl: 'https://cdn.example.com/bkash.png',
+      accountNumber: '01700000001',
+      accountType: 'personal',
+      instructions: 'Use Send Money with Campaign ID as reference.',
+      supportedPaymentType: 'Send Money',
+      active: true,
+      displayOrder: 1,
+      createdAt: '2026-12-01T00:00:00.000Z',
+      updatedAt: '2026-12-01T00:00:00.000Z',
+    };
+    const camp = makeCampaign({ price: 1800, currency: 'BDT' });
+    const snapshot = buildPaymentSnapshot(gateway, camp);
+
+    assert.equal(snapshot.paymentMethodName, 'bKash');
+    assert.equal(snapshot.paymentAccountNumber, '01700000001');
+    assert.equal(snapshot.paymentAccountType, 'personal');
+    assert.equal(snapshot.paymentSupportedAction, 'Send Money');
+    assert.equal(snapshot.submittedAmount, 1800);
+
+    const savedPayment: PromotionPayment = {
+      id: 'pay-snap-1',
+      campaignId: camp.id,
+      appId: camp.appId,
+      appName: camp.appName,
+      developerId: camp.developerId,
+      developerName: camp.developerName,
+      packageId: camp.packageId,
+      packageName: camp.packageName,
+      ...snapshot,
+      transactionId: 'BKS99X102',
+      paymentReference: 'REF-ALPHA',
+      status: 'pending_verification',
+      submittedAt: '2026-12-24T12:00:00.000Z',
+    };
+
+    // Mutate gateway object as if Admin changed account number later
+    gateway.accountNumber = '01999999999';
+    gateway.name = 'bKash Merchant';
+
+    const resolved = resolvePaymentSnapshotDisplay(savedPayment);
+    assert.equal(resolved.methodName, 'bKash');
+    assert.equal(resolved.accountNumber, '01700000001');
+    assert.equal(resolved.submittedAmount, 1800);
+    assert.equal(resolved.hasFullSnapshot, true);
+    assert.equal(getPaymentStatusMeta('pending_verification').label, 'Pending Verification');
+    assert.equal(formatPaymentStatusCode('pending_verification'), 'PENDING_VERIFICATION');
+
+    const map = Object.fromEntries(DEFAULT_PROMOTION_PLACEMENTS.map((p) => [p.id, p]));
+    assert.equal(
+      isCampaignCurrentlyLive(
+        makeCampaign({ paymentStatus: 'pending_verification', status: 'active' }),
+        map,
+        DEFAULT_PROMOTION_SETTINGS,
+        '2026-12-24T10:00:00.000Z',
+      ),
+      false,
+    );
+  });
+
+  it('validates transaction submissions and builds deterministic claim keys blocking duplicates', () => {
+    const activeGateway: PaymentMethodRecord = {
+      id: 'pm-nagad',
+      name: 'Nagad',
+      methodKey: 'nagad',
+      accountNumber: '01800000002',
+      accountType: 'merchant',
+      instructions: 'Complete payment and copy Txn ID.',
+      supportedPaymentType: 'Payment',
+      active: true,
+      displayOrder: 2,
+      createdAt: '2026-12-01T00:00:00.000Z',
+      updatedAt: '2026-12-01T00:00:00.000Z',
+    };
+
+    const existing: PromotionPayment[] = [
+      {
+        id: 'p-1',
+        campaignId: 'c1',
+        appId: 'a1',
+        appName: 'App',
+        developerId: 'd1',
+        developerName: 'Dev',
+        packageId: 'pkg1',
+        packageName: 'Basic',
+        paymentMethod: 'Nagad (merchant)',
+        transactionId: 'NGD123456',
+        amount: 500,
+        currency: 'BDT',
+        status: 'pending_verification',
+        submittedAt: '2026-12-24T00:00:00.000Z',
+      },
+      {
+        id: 'p-2',
+        campaignId: 'c2',
+        appId: 'a1',
+        appName: 'App',
+        developerId: 'd1',
+        developerName: 'Dev',
+        packageId: 'pkg1',
+        packageName: 'Basic',
+        paymentMethod: 'Nagad (merchant)',
+        transactionId: 'REJ999999',
+        amount: 500,
+        currency: 'BDT',
+        status: 'rejected',
+        submittedAt: '2026-12-23T00:00:00.000Z',
+      },
+    ];
+
+    assert.equal(validatePaymentSubmissionInput({ method: null, transactionId: 'ABC1234' }).ok, false);
+    assert.equal(
+      validatePaymentSubmissionInput({ method: { ...activeGateway, active: false }, transactionId: 'ABC1234' }).ok,
+      false,
+    );
+    assert.equal(
+      validatePaymentSubmissionInput({ method: activeGateway, transactionId: 'ab' }).ok,
+      false,
+    );
+    assert.equal(
+      validatePaymentSubmissionInput({ method: activeGateway, transactionId: 'ngd123456', existingPayments: existing }).ok,
+      false,
+    );
+    assert.equal(
+      validatePaymentSubmissionInput({
+        method: activeGateway,
+        transactionId: 'REJ999999',
+        existingPayments: existing,
+      }).ok,
+      true,
+    );
+
+    const k1 = buildTransactionClaimKey('nagad', '  TXN 98A-42C19 ');
+    const k2 = buildTransactionClaimKey('NAGAD', 'txn 98a-42c19');
+    const k3 = buildTransactionClaimKey('bkash', 'txn 98a-42c19');
+    assert.equal(k1, k2);
+    assert.notEqual(k1, k3);
+    assert.match(k1, /^[a-zA-Z0-9_-]{1,128}$/);
+
+    const summary = computeAdminPromotionSummary([], existing, '2026-12-24T10:00:00.000Z');
     assert.equal(summary.pendingPayments, 1);
   });
 });

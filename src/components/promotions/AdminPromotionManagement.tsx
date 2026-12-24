@@ -29,6 +29,7 @@ import { useToast } from '../../contexts/ToastContext';
 import type {
   PromotionCampaignStatus,
   PromotionPackage,
+  PromotionPayment,
   PromotionPlacementId,
 } from '../../types/promotion';
 import { formatCount } from '../../utils/catalog';
@@ -37,9 +38,11 @@ import {
   computeAdminPromotionSummary,
   computeCtr,
   formatDhakaDateTime,
+  formatPaymentStatusCode,
   getCampaignStatusMeta,
   getPaymentStatusMeta,
   getPlacementLabel,
+  resolvePaymentSnapshotDisplay,
 } from '../../utils/promotionEngine';
 import { AppIconTile } from '../apps/AppIconTile';
 import { AdminPaymentMethodsPanel } from '../admin/AdminPaymentMethodsPanel';
@@ -78,6 +81,7 @@ export function AdminPromotionManagement({ globalSearch = '' }: { globalSearch?:
   const [campaignNotes, setCampaignNotes] = useState<Record<string, string>>({});
   const [paymentNotes, setPaymentNotes] = useState<Record<string, string>>({});
   const [paymentSearch, setPaymentSearch] = useState('');
+  const [selectedPaymentDetail, setSelectedPaymentDetail] = useState<PromotionPayment | null>(null);
   const [seeding, setSeeding] = useState(false);
   const [syncing, setSyncing] = useState(false);
 
@@ -682,11 +686,11 @@ export function AdminPromotionManagement({ globalSearch = '' }: { globalSearch?:
 
           <div className="glass-panel rounded-3xl overflow-x-auto">
             {filteredPayments.length > 0 ? (
-              <table className="w-full text-left text-xs min-w-[980px]">
+              <table className="w-full text-left text-xs min-w-[1040px]">
                 <thead className="border-b border-white/[0.08] text-[#74747F]">
                   <tr>
-                    <th className="py-3.5 px-5 font-medium">Campaign & Developer</th>
-                    <th className="py-3.5 px-4 font-medium">Method & Transaction ID</th>
+                    <th className="py-3.5 px-5 font-medium">Developer, Package &amp; Campaign</th>
+                    <th className="py-3.5 px-4 font-medium">Method Snapshot &amp; Transaction ID</th>
                     <th className="py-3.5 px-4 font-medium">Amount</th>
                     <th className="py-3.5 px-4 font-medium">Submitted (Asia/Dhaka)</th>
                     <th className="py-3.5 px-4 font-medium">Status</th>
@@ -698,21 +702,37 @@ export function AdminPromotionManagement({ globalSearch = '' }: { globalSearch?:
                     const isDup = duplicateTxnSet.has(pay.transactionId.trim().toLowerCase());
                     const noteDraft = paymentNotes[pay.id] || '';
                     const meta = getPaymentStatusMeta(pay.status);
+                    const snap = resolvePaymentSnapshotDisplay(pay);
                     return (
                       <tr key={pay.id} className="hover:bg-white/[0.02] align-top">
                         <td className="py-3.5 px-5">
                           <p className="font-semibold text-[#F7F7FA]">{pay.appName}</p>
+                          <p className="text-[#F4CF6A] text-[11px] font-medium">{pay.packageName}</p>
                           <p className="text-[#A8A8B3]">{pay.developerName}</p>
-                          <p className="font-mono text-[10px] text-[#74747F]">{pay.campaignId}</p>
+                          <p className="font-mono text-[10px] text-[#74747F]">Camp: {pay.campaignId}</p>
+                          <p className="font-mono text-[10px] text-[#74747F]">Pay ID: {pay.id}</p>
                         </td>
                         <td className="py-3.5 px-4">
-                          <p className="font-medium text-[#F7F7FA]">{pay.paymentMethod}</p>
+                          <p className="font-medium text-[#F7F7FA]">
+                            {snap.methodName}
+                            {snap.accountType !== '—' ? ` (${snap.accountType})` : ''}
+                          </p>
+                          {snap.accountNumber !== '—' && (
+                            <p className="font-mono text-[11px] text-[#A8A8B3]">
+                              Acct: {snap.accountNumber}
+                            </p>
+                          )}
                           <p className="font-mono text-[#F4CF6A] font-semibold">{pay.transactionId}</p>
+                          {pay.paymentReference && (
+                            <p className="text-[11px] text-[#A8A8B3]">Ref: {pay.paymentReference}</p>
+                          )}
                           {pay.senderAccount && (
                             <p className="text-[11px] text-[#A8A8B3]">Sender: {pay.senderAccount}</p>
                           )}
                           {pay.note && (
-                            <p className="text-[11px] text-[#74747F] mt-0.5 max-w-[200px]">{pay.note}</p>
+                            <p className="text-[11px] text-[#74747F] mt-0.5 max-w-[200px] truncate" title={pay.note}>
+                              {pay.note}
+                            </p>
                           )}
                           {isDup && (
                             <span className="mt-1 inline-block px-1.5 py-0.5 rounded bg-rose-500/20 border border-rose-400/40 text-[10px] text-rose-300 font-semibold">
@@ -721,7 +741,7 @@ export function AdminPromotionManagement({ globalSearch = '' }: { globalSearch?:
                           )}
                         </td>
                         <td className="py-3.5 px-4 font-bold text-[#F7F7FA] tabular-nums">
-                          {pay.amount} {pay.currency}
+                          {snap.submittedAmount} {pay.currency}
                         </td>
                         <td className="py-3.5 px-4 text-[#A8A8B3] tabular-nums">
                           {formatDhakaDateTime(pay.submittedAt)}
@@ -733,13 +753,16 @@ export function AdminPromotionManagement({ globalSearch = '' }: { globalSearch?:
                         </td>
                         <td className="py-3.5 px-4">
                           <span className="font-semibold text-[#F4CF6A]">{meta.label}</span>
+                          <p className="font-mono text-[9px] text-[#74747F] mt-0.5">
+                            {formatPaymentStatusCode(pay.status)}
+                          </p>
                           {(pay.rejectionReason || pay.adminNote) && (
                             <p className="text-[11px] text-[#A8A8B3] mt-1 max-w-[180px]">
                               {pay.rejectionReason || pay.adminNote}
                             </p>
                           )}
                         </td>
-                        <td className="py-3.5 px-5 text-right space-y-2 min-w-[260px]">
+                        <td className="py-3.5 px-5 text-right space-y-2 min-w-[270px]">
                           <input
                             type="text"
                             value={noteDraft}
@@ -750,12 +773,20 @@ export function AdminPromotionManagement({ globalSearch = '' }: { globalSearch?:
                             className="glass-input w-full rounded-lg px-2.5 py-1 text-[11px]"
                           />
                           <div className="flex flex-wrap justify-end gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => setSelectedPaymentDetail(pay)}
+                              className="px-2.5 py-1 rounded-lg border border-white/15 text-[11px] text-[#F7F7FA] hover:border-[#F4CF6A]/50 inline-flex items-center gap-1"
+                            >
+                              <Eye className="w-3 h-3" />
+                              <span>View Details</span>
+                            </button>
                             {pay.status !== 'verified' && pay.status !== 'refunded' && (
                               <button
                                 type="button"
                                 onClick={() =>
                                   void reviewPaymentAdmin(pay.id, 'verified', noteDraft).then((r) => {
-                                    if (r.ok) notify('Payment verified.', 'success');
+                                    if (r.ok) notify('Payment verified. Campaign approval & schedule still apply.', 'success');
                                     else notify(r.error || 'Error', 'error');
                                   })
                                 }
@@ -1302,6 +1333,211 @@ export function AdminPromotionManagement({ globalSearch = '' }: { globalSearch?:
           </div>
         </div>
       )}
+      {/* Payment Details & Immutable Snapshot Modal */}
+      {selectedPaymentDetail && (() => {
+        const pay = selectedPaymentDetail;
+        const snap = resolvePaymentSnapshotDisplay(pay);
+        const meta = getPaymentStatusMeta(pay.status);
+        const noteDraft = paymentNotes[pay.id] || '';
+        const linkedCamp = campaigns.find((c) => c.id === pay.campaignId);
+        return (
+          <div
+            className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-sm"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="payment-detail-title"
+          >
+            <div className="glass-panel rounded-3xl w-full max-w-lg p-5 sm:p-6 space-y-4 max-h-[90vh] overflow-y-auto">
+              <div className="flex items-start justify-between gap-3">
+                <div>
+                  <p className="text-[11px] font-semibold uppercase tracking-wider text-[#F4CF6A]">
+                    Payment Details &amp; Snapshot
+                  </p>
+                  <h3 id="payment-detail-title" className="text-lg font-semibold text-[#F7F7FA]">
+                    {pay.appName} · {pay.packageName}
+                  </h3>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setSelectedPaymentDetail(null)}
+                  aria-label="Close payment details"
+                  className="text-[#74747F] hover:text-[#F7F7FA]"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+
+              <div className="gold-rimmed-panel rounded-2xl p-4 space-y-2 text-xs">
+                <div className="flex justify-between gap-2">
+                  <span className="text-[#A8A8B3]">Payment Record ID</span>
+                  <span className="font-mono text-[#F4CF6A] break-all text-right">{pay.id}</span>
+                </div>
+                <div className="flex justify-between gap-2">
+                  <span className="text-[#A8A8B3]">Status</span>
+                  <span className="font-semibold text-[#F7F7FA]">
+                    {meta.label} ({formatPaymentStatusCode(pay.status)})
+                  </span>
+                </div>
+                <div className="flex justify-between gap-2">
+                  <span className="text-[#A8A8B3]">Developer</span>
+                  <span className="text-[#F7F7FA] text-right">
+                    {pay.developerName}
+                    <span className="block font-mono text-[10px] text-[#74747F]">
+                      {pay.developerId}
+                    </span>
+                  </span>
+                </div>
+                <div className="flex justify-between gap-2">
+                  <span className="text-[#A8A8B3]">Campaign ID</span>
+                  <span className="font-mono text-[#F7F7FA] break-all text-right">{pay.campaignId}</span>
+                </div>
+                {linkedCamp && (
+                  <div className="flex justify-between gap-2">
+                    <span className="text-[#A8A8B3]">Campaign Status</span>
+                    <span className="text-[#F7F7FA]">{getCampaignStatusMeta(linkedCamp.status).label}</span>
+                  </div>
+                )}
+                <div className="flex justify-between gap-2 pt-2 border-t border-white/[0.08]">
+                  <span className="font-semibold text-[#F7F7FA]">Submitted Amount (Snapshot)</span>
+                  <span className="font-bold text-[#F4CF6A] tabular-nums">
+                    {snap.submittedAmount} {pay.currency}
+                  </span>
+                </div>
+              </div>
+
+              <div className="glass-subtle rounded-2xl p-4 space-y-2 text-xs">
+                <p className="font-semibold text-[#F7F7FA]">
+                  Historical Payment Method Snapshot
+                </p>
+                <div className="flex justify-between gap-2">
+                  <span className="text-[#A8A8B3]">Method Name</span>
+                  <span className="text-[#F7F7FA]">{snap.methodName}</span>
+                </div>
+                <div className="flex justify-between gap-2">
+                  <span className="text-[#A8A8B3]">Account Number</span>
+                  <span className="font-mono text-[#F4CF6A]">{snap.accountNumber}</span>
+                </div>
+                <div className="flex justify-between gap-2">
+                  <span className="text-[#A8A8B3]">Account Type</span>
+                  <span className="text-[#F7F7FA] capitalize">{snap.accountType}</span>
+                </div>
+                <div className="flex justify-between gap-2">
+                  <span className="text-[#A8A8B3]">Supported Action</span>
+                  <span className="text-[#F7F7FA]">{snap.supportedAction}</span>
+                </div>
+                {snap.instructions && (
+                  <div className="pt-1.5 border-t border-white/[0.06]">
+                    <p className="text-[10px] text-[#74747F] mb-0.5">Instructions at Submission</p>
+                    <p className="text-[11px] text-[#A8A8B3] leading-relaxed">{snap.instructions}</p>
+                  </div>
+                )}
+              </div>
+
+              <div className="glass-subtle rounded-2xl p-4 space-y-2 text-xs">
+                <p className="font-semibold text-[#F7F7FA]">Transaction &amp; Audit Info</p>
+                <div className="flex justify-between gap-2">
+                  <span className="text-[#A8A8B3]">Transaction ID</span>
+                  <span className="font-mono font-semibold text-[#F4CF6A] break-all text-right">
+                    {pay.transactionId}
+                  </span>
+                </div>
+                {pay.paymentReference && (
+                  <div className="flex justify-between gap-2">
+                    <span className="text-[#A8A8B3]">Payment Reference</span>
+                    <span className="text-[#F7F7FA] break-all text-right">{pay.paymentReference}</span>
+                  </div>
+                )}
+                {pay.senderAccount && (
+                  <div className="flex justify-between gap-2">
+                    <span className="text-[#A8A8B3]">Sender Account</span>
+                    <span className="font-mono text-[#F7F7FA]">{pay.senderAccount}</span>
+                  </div>
+                )}
+                {pay.note && (
+                  <div className="flex justify-between gap-2">
+                    <span className="text-[#A8A8B3]">Developer Note</span>
+                    <span className="text-[#F7F7FA] text-right max-w-[65%]">{pay.note}</span>
+                  </div>
+                )}
+                <div className="flex justify-between gap-2">
+                  <span className="text-[#A8A8B3]">Submitted</span>
+                  <span className="text-[#F7F7FA] tabular-nums">
+                    {formatDhakaDateTime(pay.submittedAt)}
+                  </span>
+                </div>
+                {pay.reviewedAt && (
+                  <div className="flex justify-between gap-2">
+                    <span className="text-[#A8A8B3]">Reviewed</span>
+                    <span className="text-[#F7F7FA] text-right tabular-nums">
+                      {formatDhakaDateTime(pay.reviewedAt)} · {pay.reviewedBy || 'Admin'}
+                    </span>
+                  </div>
+                )}
+                {pay.rejectionReason && (
+                  <div className="pt-1.5 border-t border-white/[0.06]">
+                    <p className="text-[10px] text-rose-300 font-semibold">Rejection Reason</p>
+                    <p className="text-[11px] text-rose-200">{pay.rejectionReason}</p>
+                  </div>
+                )}
+                {!pay.rejectionReason && pay.adminNote && (
+                  <div className="pt-1.5 border-t border-white/[0.06]">
+                    <p className="text-[10px] text-[#74747F]">Admin Note</p>
+                    <p className="text-[11px] text-[#A8A8B3]">{pay.adminNote}</p>
+                  </div>
+                )}
+              </div>
+
+              {pay.status !== 'verified' && pay.status !== 'refunded' && (
+                <div className="space-y-2.5 pt-1">
+                  <input
+                    type="text"
+                    value={noteDraft}
+                    onChange={(e) =>
+                      setPaymentNotes((prev) => ({ ...prev, [pay.id]: e.target.value }))
+                    }
+                    placeholder="Verification note / required rejection reason..."
+                    className="glass-input w-full rounded-xl px-3 py-2 text-xs"
+                  />
+                  <div className="flex flex-wrap justify-end gap-2">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void reviewPaymentAdmin(pay.id, 'rejected', noteDraft).then((r) => {
+                          if (r.ok) {
+                            notify('Payment rejected.', 'info');
+                            setSelectedPaymentDetail(null);
+                          } else {
+                            notify(r.error || 'Enter a rejection reason.', 'error');
+                          }
+                        })
+                      }
+                      className="px-3.5 py-2 rounded-xl border border-rose-400/35 text-xs font-semibold text-rose-300"
+                    >
+                      Reject Payment
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void reviewPaymentAdmin(pay.id, 'verified', noteDraft).then((r) => {
+                          if (r.ok) {
+                            notify('Payment verified. Campaign approval & schedule still apply.', 'success');
+                            setSelectedPaymentDetail(null);
+                          } else {
+                            notify(r.error || 'Error', 'error');
+                          }
+                        })
+                      }
+                      className="gold-button px-4 py-2 rounded-xl text-xs font-semibold"
+                    >
+                      Verify Payment
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+        );
+      })()}
     </section>
   );
 }
