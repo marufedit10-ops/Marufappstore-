@@ -76,6 +76,7 @@ function AppShell() {
           <Route path="/go/:slug" element={<OutboundRedirectPage />} />
           <Route path="/auth" element={<AuthPage />} />
           <Route path="/policy" element={<PolicyPage />} />
+          <Route path="/privacy" element={<PolicyPage />} />
           <Route path="/developer" element={<DeveloperDashboardPage />} />
           <Route path="/admin" element={<AdminDashboardPage />} />
           <Route path="*" element={<Navigate to="/" replace />} />

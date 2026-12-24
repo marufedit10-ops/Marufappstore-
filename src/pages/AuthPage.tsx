@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import { useAuth } from '../contexts/AuthContext';
 import { useToast } from '../contexts/ToastContext';
 import { MarufLogoMark } from '../components/brand/MarufLogoMark';
@@ -167,6 +167,18 @@ export function AuthPage() {
                 : 'Create Email Account'}
           </button>
         </form>
+
+        <p className="text-[11px] text-[#71717A] text-center leading-relaxed pt-1">
+          By continuing, you agree to our{' '}
+          <Link to="/policy#terms" className="text-[#F4CF6A] hover:underline">
+            Terms &amp; Conditions
+          </Link>{' '}
+          and acknowledge our{' '}
+          <Link to="/policy#privacy" className="text-[#F4CF6A] hover:underline">
+            Privacy Policy
+          </Link>
+          .
+        </p>
       </div>
     </div>
   );

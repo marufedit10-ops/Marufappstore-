@@ -14,6 +14,7 @@ import { useStore } from '../contexts/StoreContext';
 import { useToast } from '../contexts/ToastContext';
 import { validateExternalUrl } from '../utils/urlValidator';
 import { AppIconTile } from '../components/apps/AppIconTile';
+import { RecommendedAppsShelf } from '../components/apps/RecommendedAppsShelf';
 
 type CheckState = 'checking' | 'ready' | 'unreachable' | 'blocked';
 
@@ -119,8 +120,9 @@ export function OutboundRedirectPage() {
   };
 
   return (
-    <div className="max-w-[680px] mx-auto px-4 sm:px-6 pt-10 sm:pt-14 page-enter">
-      <Link
+    <div className="max-w-[760px] mx-auto px-4 sm:px-6 pt-10 sm:pt-14 space-y-8 page-enter">
+      <div>
+        <Link
         to={`/apps/${app.slug}`}
         className="inline-flex items-center gap-2 text-xs font-medium text-[#A8A8B3] hover:text-[#F7F7FA] mb-6 transition-colors"
       >
@@ -274,6 +276,17 @@ export function OutboundRedirectPage() {
           </p>
         )}
       </div>
+      </div>
+
+      {/* Recommended apps shown below the APK download handoff */}
+      <RecommendedAppsShelf
+        title="Recommended for You"
+        excludeAppId={app.id}
+        contextCategorySlug={app.categorySlug}
+        maxItems={6}
+        showDownloadButton
+        includeSponsoredSuggested
+      />
     </div>
   );
 }

@@ -33,6 +33,7 @@ import {
   computeScheduledTransition,
 } from '../utils/promotionEngine';
 import { validateExternalUrl, validateImageUrl } from '../utils/urlValidator';
+import { loadUserPreferences } from '../utils/userPreferences';
 
 const VISITOR_ID_KEY = 'maruf_promo_vid_v1';
 
@@ -1006,6 +1007,7 @@ export function PromotionProvider({ children }: { children: ReactNode }) {
 
   const trackSponsoredImpression = useCallback(
     (campaign: PromotionCampaign, placement: PromotionPlacementId) => {
+      if (!loadUserPreferences().analyticsConsent) return;
       if (campaign.paymentStatus !== 'verified' || !campaign.adminApproved) return;
       const dedupKey = `${campaign.id}:${placement}`;
       if (sessionImpressionRef.current.has(dedupKey)) return;
@@ -1064,6 +1066,7 @@ export function PromotionProvider({ children }: { children: ReactNode }) {
 
   const trackSponsoredClick = useCallback(
     (campaign: PromotionCampaign, placement: PromotionPlacementId) => {
+      if (!loadUserPreferences().analyticsConsent) return;
       if (campaign.paymentStatus !== 'verified' || !campaign.adminApproved) return;
       const dedupKey = `${campaign.id}:${placement}`;
       const nowMs = Date.now();

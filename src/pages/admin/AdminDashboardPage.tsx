@@ -67,6 +67,7 @@ import { DownloadStatsChart } from '../../components/admin/DownloadStatsChart';
 import { QuickAddAppModal } from '../../components/admin/QuickAddAppModal';
 import { AdminPromotionManagement } from '../../components/promotions/AdminPromotionManagement';
 import { AdminPaymentMethodsPanel } from '../../components/admin/AdminPaymentMethodsPanel';
+import { AdminFirebaseMonitorPanel } from '../../components/admin/AdminFirebaseMonitorPanel';
 
 export function AdminDashboardPage() {
   const { user, authReady, signOut } = useAuth();
@@ -83,6 +84,7 @@ export function AdminDashboardPage() {
     reports,
     auditLogs,
     notifications,
+    dataRequests,
     settings,
     refreshAll,
     loadAllReviewsAdmin,
@@ -427,6 +429,7 @@ export function AdminDashboardPage() {
             promoPayments.filter((p) => p.status === 'submitted' || p.status === 'needs_info').length +
             promoCampaigns.filter((c) => c.status === 'pending_approval').length,
           paymentMethodsCount: paymentMethods.filter((m) => m.active).length,
+          pendingDataRequests: dataRequests.filter((r) => r.status === 'pending').length,
           maintenanceOn: Boolean(settings.maintenanceMode),
         }}
       />
@@ -2768,6 +2771,11 @@ export function AdminDashboardPage() {
           {/* ==================== PAYMENT METHODS ==================== */}
           {section === 'payment-methods' && (
             <AdminPaymentMethodsPanel />
+          )}
+
+          {/* ==================== FIREBASE MONITORING ==================== */}
+          {section === 'firebase-monitor' && (
+            <AdminFirebaseMonitorPanel />
           )}
 
           {/* ==================== 12. MAINTENANCE MODE ==================== */}

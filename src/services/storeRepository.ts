@@ -1,6 +1,7 @@
 import {
   collection,
   doc,
+  documentId,
   getDoc,
   getDocs,
   setDoc,
@@ -8,14 +9,28 @@ import {
   deleteDoc,
   query,
   where,
+  orderBy,
+  startAfter,
   limit,
   increment,
+  type QueryDocumentSnapshot,
+  type DocumentData,
 } from 'firebase/firestore';
 import {
   firebaseDb,
   handleFirestoreError,
   OperationType,
 } from '../config/firebase';
+import {
+  fetchWithPublicCache,
+  invalidatePublicCache,
+} from '../utils/publicCache';
+import {
+  recordFirebaseCacheHit,
+  recordFirebaseError,
+  recordFirebaseRead,
+  recordFirebaseWrite,
+} from '../utils/firebaseMetrics';
 import { SEED_APPS } from './seedData';
 import type {
   AppListing,
@@ -31,7 +46,17 @@ import type {
   PlatformNotification,
   PlatformSettings,
 } from '../types/moderation';
-import type { DeveloperApplication, DeveloperRecord, UserProfile } from '../types/user';
+import type {
+  DataRequestRecord,
+  DeveloperApplication,
+  DeveloperRecord,
+  UserPrivacySettings,
+  UserProfile,
+} from '../types/user';
+
+const PUBLIC_APPS_TTL_MS = 2 * 60 * 1000;
+const PUBLIC_SETTINGS_TTL_MS = 5 * 60 * 1000;
+const PUBLIC_NOTIFS_TTL_MS = 2 * 60 * 1000;
 
 const DEFAULT_SETTINGS: PlatformSettings = {
   blockedDomains: ['bit.ly', 'tinyurl.com', 't.co', 'goo.gl', 'shorturl.at'],
@@ -67,91 +92,192 @@ function stripUndefined<T extends Record<string, unknown>>(obj: T): T {
 }
 
 export const firestoreRepo = {
-  async fetchPublishedApps(): Promise<AppListing[]> {
+  async fetchPublishedApps(options?: { bypassCache?: boolean }): Promise<AppListing[]> {
     const path = 'apps';
+    return fetchWithPublicCache(
+      'published_apps_v1',
+      PUBLIC_APPS_TTL_MS,
+      async () => {
+        const started = performance.now();
+        try {
+          const q = query(collection(firebaseDb, path), where('status', '==', 'published'), limit(24));
+          const snap = await getDocs(q);
+          recordFirebaseRead(path, snap.size, performance.now() - started);
+          return snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<AppListing, 'id'>) }));
+        } catch (error) {
+          recordFirebaseError(path, 'list', error);
+          handleFirestoreError(error, OperationType.LIST, path);
+        }
+      },
+      {
+        bypassCache: options?.bypassCache,
+        onHit: () => recordFirebaseCacheHit(path),
+      },
+    );
+  },
+
+  async fetchPublishedAppsPage(
+    pageSize = 12,
+    cursor?: QueryDocumentSnapshot<DocumentData> | null,
+  ): Promise<{
+    items: AppListing[];
+    lastDoc: QueryDocumentSnapshot<DocumentData> | null;
+    hasMore: boolean;
+  }> {
+    const path = 'apps';
+    const started = performance.now();
     try {
-      const q = query(collection(firebaseDb, path), where('status', '==', 'published'), limit(80));
+      const constraints = cursor
+        ? [
+            where('status', '==', 'published'),
+            orderBy('updatedAt', 'desc'),
+            orderBy(documentId()),
+            startAfter(cursor),
+            limit(pageSize + 1),
+          ]
+        : [
+            where('status', '==', 'published'),
+            orderBy('updatedAt', 'desc'),
+            orderBy(documentId()),
+            limit(pageSize + 1),
+          ];
+      const q = query(collection(firebaseDb, path), ...constraints);
       const snap = await getDocs(q);
-      return snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<AppListing, 'id'>) }));
+      recordFirebaseRead(path, snap.size, performance.now() - started);
+      const hasMore = snap.docs.length > pageSize;
+      const slice = hasMore ? snap.docs.slice(0, pageSize) : snap.docs;
+      return {
+        items: slice.map((d) => ({ id: d.id, ...(d.data() as Omit<AppListing, 'id'>) })),
+        lastDoc: slice.length > 0 ? slice[slice.length - 1] : null,
+        hasMore,
+      };
     } catch (error) {
-      handleFirestoreError(error, OperationType.LIST, path);
+      recordFirebaseError(path, 'list_page', error);
+      // Fallback safely when composite index is still building in Console
+      try {
+        const fallbackSnap = await getDocs(
+          query(collection(firebaseDb, path), where('status', '==', 'published'), limit(pageSize)),
+        );
+        recordFirebaseRead(path, fallbackSnap.size, performance.now() - started);
+        return {
+          items: fallbackSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<AppListing, 'id'>) })),
+          lastDoc: null,
+          hasMore: false,
+        };
+      } catch (innerError) {
+        recordFirebaseError(path, 'list_page_fallback', innerError);
+        return { items: [], lastDoc: null, hasMore: false };
+      }
     }
   },
 
   async fetchDeveloperApps(uid: string): Promise<AppListing[]> {
     const path = 'apps';
+    const started = performance.now();
     try {
       const q = query(collection(firebaseDb, path), where('developerId', '==', uid), limit(50));
       const snap = await getDocs(q);
+      recordFirebaseRead(path, snap.size, performance.now() - started);
       return snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<AppListing, 'id'>) }));
     } catch (error) {
+      recordFirebaseError(path, 'list_dev', error);
       handleFirestoreError(error, OperationType.LIST, path);
     }
   },
 
   async fetchAllAppsAdmin(): Promise<AppListing[]> {
     const path = 'apps';
+    const started = performance.now();
     try {
       const q = query(collection(firebaseDb, path), limit(150));
       const snap = await getDocs(q);
+      recordFirebaseRead(path, snap.size, performance.now() - started);
       return snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<AppListing, 'id'>) }));
     } catch (error) {
+      recordFirebaseError(path, 'list_admin', error);
       handleFirestoreError(error, OperationType.LIST, path);
     }
   },
 
-  async fetchSettings(): Promise<PlatformSettings> {
-    try {
-      const snap = await getDoc(doc(firebaseDb, 'platformSettings', 'general'));
-      if (!snap.exists()) return DEFAULT_SETTINGS;
-      const data = snap.data() as Partial<PlatformSettings>;
-      return {
-        blockedDomains: Array.isArray(data.blockedDomains)
-          ? data.blockedDomains
-          : DEFAULT_SETTINGS.blockedDomains,
-        submissionsOpen:
-          typeof data.submissionsOpen === 'boolean' ? data.submissionsOpen : true,
-        announcementBanner:
-          typeof data.announcementBanner === 'string' ? data.announcementBanner : '',
-        maintenanceMode: Boolean(data.maintenanceMode),
-        defaultTheme: data.defaultTheme === 'light' ? 'light' : 'dark',
-        heroTitle:
-          typeof data.heroTitle === 'string' ? data.heroTitle : DEFAULT_SETTINGS.heroTitle,
-        heroSubtitle:
-          typeof data.heroSubtitle === 'string' ? data.heroSubtitle : DEFAULT_SETTINGS.heroSubtitle,
-        aboutIntro: typeof data.aboutIntro === 'string' ? data.aboutIntro : '',
-        aboutMission: typeof data.aboutMission === 'string' ? data.aboutMission : '',
-        supportEmail: typeof data.supportEmail === 'string' ? data.supportEmail : '',
-        officialWebsite: typeof data.officialWebsite === 'string' ? data.officialWebsite : '',
-        defaultSort:
-          data.defaultSort === 'rating' || data.defaultSort === 'recent'
-            ? data.defaultSort
-            : 'popular',
-        enablePersonalizedRecommendations:
-          typeof data.enablePersonalizedRecommendations === 'boolean'
-            ? data.enablePersonalizedRecommendations
-            : true,
-        defaultReleaseNotifications:
-          typeof data.defaultReleaseNotifications === 'boolean'
-            ? data.defaultReleaseNotifications
-            : true,
-      };
-    } catch {
-      return DEFAULT_SETTINGS;
-    }
+  async fetchSettings(options?: { bypassCache?: boolean }): Promise<PlatformSettings> {
+    const path = 'platformSettings';
+    return fetchWithPublicCache(
+      'platform_settings_v1',
+      PUBLIC_SETTINGS_TTL_MS,
+      async () => {
+        const started = performance.now();
+        try {
+          const snap = await getDoc(doc(firebaseDb, 'platformSettings', 'general'));
+          recordFirebaseRead(path, snap.exists() ? 1 : 0, performance.now() - started);
+          if (!snap.exists()) return DEFAULT_SETTINGS;
+          const data = snap.data() as Partial<PlatformSettings>;
+          return {
+            blockedDomains: Array.isArray(data.blockedDomains)
+              ? data.blockedDomains
+              : DEFAULT_SETTINGS.blockedDomains,
+            submissionsOpen:
+              typeof data.submissionsOpen === 'boolean' ? data.submissionsOpen : true,
+            announcementBanner:
+              typeof data.announcementBanner === 'string' ? data.announcementBanner : '',
+            maintenanceMode: Boolean(data.maintenanceMode),
+            defaultTheme: data.defaultTheme === 'light' ? 'light' : 'dark',
+            heroTitle:
+              typeof data.heroTitle === 'string' ? data.heroTitle : DEFAULT_SETTINGS.heroTitle,
+            heroSubtitle:
+              typeof data.heroSubtitle === 'string' ? data.heroSubtitle : DEFAULT_SETTINGS.heroSubtitle,
+            aboutIntro: typeof data.aboutIntro === 'string' ? data.aboutIntro : '',
+            aboutMission: typeof data.aboutMission === 'string' ? data.aboutMission : '',
+            supportEmail: typeof data.supportEmail === 'string' ? data.supportEmail : '',
+            officialWebsite: typeof data.officialWebsite === 'string' ? data.officialWebsite : '',
+            defaultSort:
+              data.defaultSort === 'rating' || data.defaultSort === 'recent'
+                ? data.defaultSort
+                : 'popular',
+            enablePersonalizedRecommendations:
+              typeof data.enablePersonalizedRecommendations === 'boolean'
+                ? data.enablePersonalizedRecommendations
+                : true,
+            defaultReleaseNotifications:
+              typeof data.defaultReleaseNotifications === 'boolean'
+                ? data.defaultReleaseNotifications
+                : true,
+          };
+        } catch (error) {
+          recordFirebaseError(path, 'get', error);
+          return DEFAULT_SETTINGS;
+        }
+      },
+      {
+        bypassCache: options?.bypassCache,
+        onHit: () => recordFirebaseCacheHit(path),
+      },
+    );
   },
 
-  async fetchNotifications(): Promise<PlatformNotification[]> {
+  async fetchNotifications(options?: { bypassCache?: boolean }): Promise<PlatformNotification[]> {
     const path = 'notifications';
-    try {
-      const q = query(collection(firebaseDb, path), limit(30));
-      const snap = await getDocs(q);
-      return snap.docs
-        .map((d) => ({ id: d.id, ...(d.data() as Omit<PlatformNotification, 'id'>) }))
-        .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
-    } catch {
-      return [];
-    }
+    return fetchWithPublicCache(
+      'notifications_v1',
+      PUBLIC_NOTIFS_TTL_MS,
+      async () => {
+        const started = performance.now();
+        try {
+          const q = query(collection(firebaseDb, path), limit(30));
+          const snap = await getDocs(q);
+          recordFirebaseRead(path, snap.size, performance.now() - started);
+          return snap.docs
+            .map((d) => ({ id: d.id, ...(d.data() as Omit<PlatformNotification, 'id'>) }))
+            .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+        } catch (error) {
+          recordFirebaseError(path, 'list', error);
+          return [];
+        }
+      },
+      {
+        bypassCache: options?.bypassCache,
+        onHit: () => recordFirebaseCacheHit(path),
+      },
+    );
   },
 
   async fetchAppReviews(appId: string): Promise<AppReview[]> {
@@ -312,45 +438,78 @@ export const firestoreRepo = {
 
   async saveUser(user: UserProfile): Promise<void> {
     const path = `users/${user.uid}`;
+    const started = performance.now();
     try {
       await setDoc(doc(firebaseDb, 'users', user.uid), stripUndefined({ ...user }));
+      recordFirebaseWrite('users', performance.now() - started);
     } catch (error) {
+      recordFirebaseError('users', 'write', error);
       handleFirestoreError(error, OperationType.WRITE, path);
+    }
+  },
+
+  async saveUserPrivacySettings(uid: string, privacySettings: UserPrivacySettings): Promise<void> {
+    const path = `users/${uid}`;
+    const started = performance.now();
+    try {
+      await updateDoc(doc(firebaseDb, 'users', uid), {
+        privacySettings: stripUndefined({ ...privacySettings }),
+        updatedAt: privacySettings.updatedAt,
+      });
+      recordFirebaseWrite('users', performance.now() - started);
+    } catch (error) {
+      recordFirebaseError('users', 'update_privacy', error);
+      handleFirestoreError(error, OperationType.UPDATE, path);
     }
   },
 
   async saveApp(app: AppListing): Promise<void> {
     const path = `apps/${app.id}`;
+    const started = performance.now();
     try {
       await setDoc(doc(firebaseDb, 'apps', app.id), stripUndefined({ ...app }));
+      recordFirebaseWrite('apps', performance.now() - started);
+      invalidatePublicCache('published_apps');
     } catch (error) {
+      recordFirebaseError('apps', 'write', error);
       handleFirestoreError(error, OperationType.WRITE, path);
     }
   },
 
   async updateAppFields(appId: string, fields: Record<string, unknown>): Promise<void> {
     const path = `apps/${appId}`;
+    const started = performance.now();
     try {
       await updateDoc(doc(firebaseDb, 'apps', appId), stripUndefined(fields));
+      recordFirebaseWrite('apps', performance.now() - started);
+      invalidatePublicCache('published_apps');
     } catch (error) {
+      recordFirebaseError('apps', 'update', error);
       handleFirestoreError(error, OperationType.UPDATE, path);
     }
   },
 
   async incrementAppClick(appId: string): Promise<void> {
     const path = `apps/${appId}`;
+    const started = performance.now();
     try {
       await updateDoc(doc(firebaseDb, 'apps', appId), { clickCount: increment(1) });
+      recordFirebaseWrite('apps', performance.now() - started);
     } catch (error) {
+      recordFirebaseError('apps', 'increment_click', error);
       handleFirestoreError(error, OperationType.UPDATE, path);
     }
   },
 
   async deleteApp(appId: string): Promise<void> {
     const path = `apps/${appId}`;
+    const started = performance.now();
     try {
       await deleteDoc(doc(firebaseDb, 'apps', appId));
+      recordFirebaseWrite('apps', performance.now() - started);
+      invalidatePublicCache('published_apps');
     } catch (error) {
+      recordFirebaseError('apps', 'delete', error);
       handleFirestoreError(error, OperationType.DELETE, path);
     }
   },
@@ -481,28 +640,111 @@ export const firestoreRepo = {
 
   async saveNotification(notification: PlatformNotification): Promise<void> {
     const path = `notifications/${notification.id}`;
+    const started = performance.now();
     try {
       await setDoc(doc(firebaseDb, 'notifications', notification.id), stripUndefined({ ...notification }));
+      recordFirebaseWrite('notifications', performance.now() - started);
+      invalidatePublicCache('notifications');
     } catch (error) {
+      recordFirebaseError('notifications', 'write', error);
       handleFirestoreError(error, OperationType.WRITE, path);
     }
   },
 
   async deleteNotification(notifId: string): Promise<void> {
     const path = `notifications/${notifId}`;
+    const started = performance.now();
     try {
       await deleteDoc(doc(firebaseDb, 'notifications', notifId));
+      recordFirebaseWrite('notifications', performance.now() - started);
+      invalidatePublicCache('notifications');
     } catch (error) {
+      recordFirebaseError('notifications', 'delete', error);
       handleFirestoreError(error, OperationType.DELETE, path);
     }
   },
 
   async saveSettings(settings: PlatformSettings): Promise<void> {
     const path = 'platformSettings/general';
+    const started = performance.now();
     try {
       await setDoc(doc(firebaseDb, 'platformSettings', 'general'), stripUndefined({ ...settings }));
+      recordFirebaseWrite('platformSettings', performance.now() - started);
+      invalidatePublicCache('platform_settings');
     } catch (error) {
+      recordFirebaseError('platformSettings', 'write', error);
       handleFirestoreError(error, OperationType.WRITE, path);
+    }
+  },
+
+  async deleteDeveloperProfile(uid: string): Promise<void> {
+    const path = `developers/${uid}`;
+    const started = performance.now();
+    try {
+      await deleteDoc(doc(firebaseDb, 'developers', uid));
+      recordFirebaseWrite('developers', performance.now() - started);
+    } catch (error) {
+      recordFirebaseError('developers', 'delete', error);
+      handleFirestoreError(error, OperationType.DELETE, path);
+    }
+  },
+
+  async saveDataRequest(req: DataRequestRecord): Promise<void> {
+    const path = `data_requests/${req.id}`;
+    const started = performance.now();
+    try {
+      await setDoc(doc(firebaseDb, 'data_requests', req.id), stripUndefined({ ...req }));
+      recordFirebaseWrite('data_requests', performance.now() - started);
+    } catch (error) {
+      recordFirebaseError('data_requests', 'write', error);
+      handleFirestoreError(error, OperationType.WRITE, path);
+    }
+  },
+
+  async fetchMyDataRequests(uid: string): Promise<DataRequestRecord[]> {
+    const path = 'data_requests';
+    const started = performance.now();
+    try {
+      const q = query(collection(firebaseDb, path), where('userId', '==', uid), limit(20));
+      const snap = await getDocs(q);
+      recordFirebaseRead(path, snap.size, performance.now() - started);
+      return snap.docs
+        .map((d) => d.data() as DataRequestRecord)
+        .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+    } catch (error) {
+      recordFirebaseError(path, 'list', error);
+      return [];
+    }
+  },
+
+  async fetchAllDataRequestsAdmin(): Promise<DataRequestRecord[]> {
+    const path = 'data_requests';
+    const started = performance.now();
+    try {
+      const q = query(collection(firebaseDb, path), limit(100));
+      const snap = await getDocs(q);
+      recordFirebaseRead(path, snap.size, performance.now() - started);
+      return snap.docs
+        .map((d) => d.data() as DataRequestRecord)
+        .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+    } catch (error) {
+      recordFirebaseError(path, 'list_admin', error);
+      return [];
+    }
+  },
+
+  async updateDataRequestAdmin(
+    requestId: string,
+    fields: Partial<Pick<DataRequestRecord, 'status' | 'note' | 'updatedAt'>>,
+  ): Promise<void> {
+    const path = `data_requests/${requestId}`;
+    const started = performance.now();
+    try {
+      await updateDoc(doc(firebaseDb, 'data_requests', requestId), stripUndefined({ ...fields }));
+      recordFirebaseWrite('data_requests', performance.now() - started);
+    } catch (error) {
+      recordFirebaseError('data_requests', 'update', error);
+      handleFirestoreError(error, OperationType.UPDATE, path);
     }
   },
 

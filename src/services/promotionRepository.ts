@@ -12,6 +12,16 @@ import {
   where,
 } from 'firebase/firestore';
 import { firebaseDb, handleFirestoreError, OperationType } from '../config/firebase';
+import {
+  fetchWithPublicCache,
+  invalidatePublicCache,
+} from '../utils/publicCache';
+import {
+  recordFirebaseCacheHit,
+  recordFirebaseError,
+  recordFirebaseRead,
+  recordFirebaseWrite,
+} from '../utils/firebaseMetrics';
 import type {
   PaymentMethodRecord,
   PromotionCampaign,
@@ -26,6 +36,8 @@ import {
   DEFAULT_PROMOTION_PLACEMENTS,
   DEFAULT_PROMOTION_SETTINGS,
 } from '../utils/promotionEngine';
+
+const PROMO_CACHE_TTL_MS = 3 * 60 * 1000;
 
 function stripUndefined<T extends Record<string, unknown>>(obj: T): T {
   const out: Record<string, unknown> = {};
@@ -43,114 +55,171 @@ function stripUndefined<T extends Record<string, unknown>>(obj: T): T {
 export const promotionRepo = {
   async fetchPublicPackages(): Promise<PromotionPackage[]> {
     const path = 'promotion_packages';
-    try {
-      const q = query(collection(firebaseDb, path), where('active', '==', true), limit(30));
-      const snap = await getDocs(q);
-      return snap.docs
-        .map((d) => ({ id: d.id, ...(d.data() as Omit<PromotionPackage, 'id'>) }))
-        .sort((a, b) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0));
-    } catch {
-      return [];
-    }
+    return fetchWithPublicCache(
+      'promo_packages_v1',
+      PROMO_CACHE_TTL_MS,
+      async () => {
+        const started = performance.now();
+        try {
+          const q = query(collection(firebaseDb, path), where('active', '==', true), limit(30));
+          const snap = await getDocs(q);
+          recordFirebaseRead(path, snap.size, performance.now() - started);
+          return snap.docs
+            .map((d) => ({ id: d.id, ...(d.data() as Omit<PromotionPackage, 'id'>) }))
+            .sort((a, b) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0));
+        } catch (error) {
+          recordFirebaseError(path, 'list', error);
+          return [];
+        }
+      },
+      { onHit: () => recordFirebaseCacheHit(path) },
+    );
   },
 
   async fetchAllPackagesAdmin(): Promise<PromotionPackage[]> {
     const path = 'promotion_packages';
+    const started = performance.now();
     try {
       const q = query(collection(firebaseDb, path), limit(50));
       const snap = await getDocs(q);
+      recordFirebaseRead(path, snap.size, performance.now() - started);
       return snap.docs
         .map((d) => ({ id: d.id, ...(d.data() as Omit<PromotionPackage, 'id'>) }))
         .sort((a, b) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0));
     } catch (error) {
+      recordFirebaseError(path, 'list_admin', error);
       handleFirestoreError(error, OperationType.LIST, path);
     }
   },
 
   async fetchPlacements(): Promise<PromotionPlacementConfig[]> {
     const path = 'promotion_placements';
-    try {
-      const q = query(collection(firebaseDb, path), limit(10));
-      const snap = await getDocs(q);
-      if (snap.empty) return DEFAULT_PROMOTION_PLACEMENTS;
-      const byId = new Map<string, PromotionPlacementConfig>();
-      for (const d of snap.docs) {
-        const item = d.data() as PromotionPlacementConfig;
-        byId.set(d.id, item);
-      }
-      return DEFAULT_PROMOTION_PLACEMENTS.map((def) => byId.get(def.id) || def);
-    } catch {
-      return DEFAULT_PROMOTION_PLACEMENTS;
-    }
+    return fetchWithPublicCache(
+      'promo_placements_v1',
+      PROMO_CACHE_TTL_MS,
+      async () => {
+        const started = performance.now();
+        try {
+          const q = query(collection(firebaseDb, path), limit(10));
+          const snap = await getDocs(q);
+          recordFirebaseRead(path, snap.size, performance.now() - started);
+          if (snap.empty) return DEFAULT_PROMOTION_PLACEMENTS;
+          const byId = new Map<string, PromotionPlacementConfig>();
+          for (const d of snap.docs) {
+            const item = d.data() as PromotionPlacementConfig;
+            byId.set(d.id, item);
+          }
+          return DEFAULT_PROMOTION_PLACEMENTS.map((def) => byId.get(def.id) || def);
+        } catch (error) {
+          recordFirebaseError(path, 'list', error);
+          return DEFAULT_PROMOTION_PLACEMENTS;
+        }
+      },
+      { onHit: () => recordFirebaseCacheHit(path) },
+    );
   },
 
   async fetchSettings(): Promise<PromotionSettings> {
-    try {
-      const snap = await getDoc(doc(firebaseDb, 'promotion_settings', 'general'));
-      if (!snap.exists()) return DEFAULT_PROMOTION_SETTINGS;
-      const data = snap.data() as Partial<PromotionSettings>;
-      return {
-        id: 'general',
-        promotionsEnabled:
-          typeof data.promotionsEnabled === 'boolean' ? data.promotionsEnabled : true,
-        currency: typeof data.currency === 'string' && data.currency ? data.currency : 'BDT',
-        defaultInstructions:
-          typeof data.defaultInstructions === 'string'
-            ? data.defaultInstructions
-            : DEFAULT_PROMOTION_SETTINGS.defaultInstructions,
-        requireManualApproval:
-          typeof data.requireManualApproval === 'boolean' ? data.requireManualApproval : true,
-        maxCampaignsPerDeveloper:
-          typeof data.maxCampaignsPerDeveloper === 'number' ? data.maxCampaignsPerDeveloper : 5,
-        paymentMethods: Array.isArray(data.paymentMethods)
-          ? data.paymentMethods
-          : DEFAULT_PROMOTION_SETTINGS.paymentMethods,
-        updatedAt: typeof data.updatedAt === 'string' ? data.updatedAt : DEFAULT_PROMOTION_SETTINGS.updatedAt,
-      };
-    } catch {
-      return DEFAULT_PROMOTION_SETTINGS;
-    }
+    const path = 'promotion_settings';
+    return fetchWithPublicCache(
+      'promo_settings_v1',
+      PROMO_CACHE_TTL_MS,
+      async () => {
+        const started = performance.now();
+        try {
+          const snap = await getDoc(doc(firebaseDb, 'promotion_settings', 'general'));
+          recordFirebaseRead(path, snap.exists() ? 1 : 0, performance.now() - started);
+          if (!snap.exists()) return DEFAULT_PROMOTION_SETTINGS;
+          const data = snap.data() as Partial<PromotionSettings>;
+          return {
+            id: 'general',
+            promotionsEnabled:
+              typeof data.promotionsEnabled === 'boolean' ? data.promotionsEnabled : true,
+            currency: typeof data.currency === 'string' && data.currency ? data.currency : 'BDT',
+            defaultInstructions:
+              typeof data.defaultInstructions === 'string'
+                ? data.defaultInstructions
+                : DEFAULT_PROMOTION_SETTINGS.defaultInstructions,
+            requireManualApproval:
+              typeof data.requireManualApproval === 'boolean' ? data.requireManualApproval : true,
+            maxCampaignsPerDeveloper:
+              typeof data.maxCampaignsPerDeveloper === 'number' ? data.maxCampaignsPerDeveloper : 5,
+            paymentMethods: Array.isArray(data.paymentMethods)
+              ? data.paymentMethods
+              : DEFAULT_PROMOTION_SETTINGS.paymentMethods,
+            updatedAt: typeof data.updatedAt === 'string' ? data.updatedAt : DEFAULT_PROMOTION_SETTINGS.updatedAt,
+          };
+        } catch (error) {
+          recordFirebaseError(path, 'get', error);
+          return DEFAULT_PROMOTION_SETTINGS;
+        }
+      },
+      { onHit: () => recordFirebaseCacheHit(path) },
+    );
   },
 
   async fetchActivePaymentMethods(): Promise<PaymentMethodRecord[]> {
     const path = 'payment_methods';
-    try {
-      const q = query(collection(firebaseDb, path), where('active', '==', true), limit(30));
-      const snap = await getDocs(q);
-      return snap.docs
-        .map((d) => ({ id: d.id, ...(d.data() as Omit<PaymentMethodRecord, 'id'>) }))
-        .sort((a, b) => (a.displayOrder ?? 0) - (b.displayOrder ?? 0));
-    } catch {
-      return [];
-    }
+    return fetchWithPublicCache(
+      'promo_methods_v1',
+      PROMO_CACHE_TTL_MS,
+      async () => {
+        const started = performance.now();
+        try {
+          const q = query(collection(firebaseDb, path), where('active', '==', true), limit(30));
+          const snap = await getDocs(q);
+          recordFirebaseRead(path, snap.size, performance.now() - started);
+          return snap.docs
+            .map((d) => ({ id: d.id, ...(d.data() as Omit<PaymentMethodRecord, 'id'>) }))
+            .sort((a, b) => (a.displayOrder ?? 0) - (b.displayOrder ?? 0));
+        } catch (error) {
+          recordFirebaseError(path, 'list', error);
+          return [];
+        }
+      },
+      { onHit: () => recordFirebaseCacheHit(path) },
+    );
   },
 
   async fetchAllPaymentMethodsAdmin(): Promise<PaymentMethodRecord[]> {
     const path = 'payment_methods';
+    const started = performance.now();
     try {
       const q = query(collection(firebaseDb, path), limit(50));
       const snap = await getDocs(q);
+      recordFirebaseRead(path, snap.size, performance.now() - started);
       return snap.docs
         .map((d) => ({ id: d.id, ...(d.data() as Omit<PaymentMethodRecord, 'id'>) }))
         .sort((a, b) => (a.displayOrder ?? 0) - (b.displayOrder ?? 0));
     } catch (error) {
+      recordFirebaseError(path, 'list_admin', error);
       handleFirestoreError(error, OperationType.LIST, path);
     }
   },
 
   async fetchLiveCampaignsPublic(): Promise<PromotionCampaign[]> {
     const path = 'promotion_campaigns';
-    try {
-      const q = query(
-        collection(firebaseDb, path),
-        where('status', 'in', ['active', 'approved']),
-        limit(60),
-      );
-      const snap = await getDocs(q);
-      return snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<PromotionCampaign, 'id'>) }));
-    } catch {
-      return [];
-    }
+    return fetchWithPublicCache(
+      'promo_campaigns_live_v1',
+      60 * 1000,
+      async () => {
+        const started = performance.now();
+        try {
+          const q = query(
+            collection(firebaseDb, path),
+            where('status', 'in', ['active', 'approved']),
+            limit(60),
+          );
+          const snap = await getDocs(q);
+          recordFirebaseRead(path, snap.size, performance.now() - started);
+          return snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<PromotionCampaign, 'id'>) }));
+        } catch (error) {
+          recordFirebaseError(path, 'list_live', error);
+          return [];
+        }
+      },
+      { onHit: () => recordFirebaseCacheHit(path) },
+    );
   },
 
   async fetchDeveloperCampaigns(uid: string): Promise<PromotionCampaign[]> {
@@ -233,63 +302,91 @@ export const promotionRepo = {
 
   async savePackage(pkg: PromotionPackage): Promise<void> {
     const path = `promotion_packages/${pkg.id}`;
+    const started = performance.now();
     try {
       await setDoc(doc(firebaseDb, 'promotion_packages', pkg.id), stripUndefined({ ...pkg }));
+      recordFirebaseWrite('promotion_packages', performance.now() - started);
+      invalidatePublicCache('promo_packages');
     } catch (error) {
+      recordFirebaseError('promotion_packages', 'write', error);
       handleFirestoreError(error, OperationType.WRITE, path);
     }
   },
 
   async deletePackage(packageId: string): Promise<void> {
     const path = `promotion_packages/${packageId}`;
+    const started = performance.now();
     try {
       await deleteDoc(doc(firebaseDb, 'promotion_packages', packageId));
+      recordFirebaseWrite('promotion_packages', performance.now() - started);
+      invalidatePublicCache('promo_packages');
     } catch (error) {
+      recordFirebaseError('promotion_packages', 'delete', error);
       handleFirestoreError(error, OperationType.DELETE, path);
     }
   },
 
   async savePlacement(cfg: PromotionPlacementConfig): Promise<void> {
     const path = `promotion_placements/${cfg.id}`;
+    const started = performance.now();
     try {
       await setDoc(doc(firebaseDb, 'promotion_placements', cfg.id), stripUndefined({ ...cfg }));
+      recordFirebaseWrite('promotion_placements', performance.now() - started);
+      invalidatePublicCache('promo_placements');
     } catch (error) {
+      recordFirebaseError('promotion_placements', 'write', error);
       handleFirestoreError(error, OperationType.WRITE, path);
     }
   },
 
   async saveSettings(settings: PromotionSettings): Promise<void> {
     const path = 'promotion_settings/general';
+    const started = performance.now();
     try {
       await setDoc(doc(firebaseDb, 'promotion_settings', 'general'), stripUndefined({ ...settings }));
+      recordFirebaseWrite('promotion_settings', performance.now() - started);
+      invalidatePublicCache('promo_settings');
     } catch (error) {
+      recordFirebaseError('promotion_settings', 'write', error);
       handleFirestoreError(error, OperationType.WRITE, path);
     }
   },
 
   async savePaymentMethod(method: PaymentMethodRecord): Promise<void> {
     const path = `payment_methods/${method.id}`;
+    const started = performance.now();
     try {
       await setDoc(doc(firebaseDb, 'payment_methods', method.id), stripUndefined({ ...method }));
+      recordFirebaseWrite('payment_methods', performance.now() - started);
+      invalidatePublicCache('promo_methods');
     } catch (error) {
+      recordFirebaseError('payment_methods', 'write', error);
       handleFirestoreError(error, OperationType.WRITE, path);
     }
   },
 
   async deletePaymentMethod(methodId: string): Promise<void> {
     const path = `payment_methods/${methodId}`;
+    const started = performance.now();
     try {
       await deleteDoc(doc(firebaseDb, 'payment_methods', methodId));
+      recordFirebaseWrite('payment_methods', performance.now() - started);
+      invalidatePublicCache('promo_methods');
     } catch (error) {
+      recordFirebaseError('payment_methods', 'delete', error);
       handleFirestoreError(error, OperationType.DELETE, path);
     }
   },
 
   async saveCampaign(campaign: PromotionCampaign): Promise<void> {
     const path = `promotion_campaigns/${campaign.id}`;
+    const started = performance.now();
     try {
       await setDoc(doc(firebaseDb, 'promotion_campaigns', campaign.id), stripUndefined({ ...campaign }));
+      recordFirebaseWrite('promotion_campaigns', performance.now() - started);
+      invalidatePublicCache('promo_campaigns_live');
     } catch (error) {
+      recordFirebaseError('promotion_campaigns', 'write', error);
       handleFirestoreError(error, OperationType.WRITE, path);
     }
   },
@@ -299,9 +396,13 @@ export const promotionRepo = {
     fields: Partial<PromotionCampaign> & { status?: PromotionCampaignStatus },
   ): Promise<void> {
     const path = `promotion_campaigns/${campaignId}`;
+    const started = performance.now();
     try {
       await updateDoc(doc(firebaseDb, 'promotion_campaigns', campaignId), stripUndefined({ ...fields }));
+      recordFirebaseWrite('promotion_campaigns', performance.now() - started);
+      invalidatePublicCache('promo_campaigns_live');
     } catch (error) {
+      recordFirebaseError('promotion_campaigns', 'update', error);
       handleFirestoreError(error, OperationType.UPDATE, path);
     }
   },

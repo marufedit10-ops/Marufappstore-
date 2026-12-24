@@ -87,6 +87,43 @@ service cloud.firestore {
         && dp.keys().hasOnly(['studioName', 'officialWebsite', 'bio', 'contactEmail', 'verifiedAt']);
     }
 
+    function isValidPrivacySettings(ps) {
+      return ps is map
+        && ps.profileVisibility in ['public', 'private']
+        && ps.personalizedRecommendations is bool
+        && ps.saveSearchHistory is bool
+        && ps.trackRecentlyViewed is bool
+        && ps.notificationsEnabled is bool
+        && ps.appUpdateNotifications is bool
+        && ps.analyticsConsent is bool
+        && ps.dataSharingOptIn is bool
+        && isBoundedString(ps.updatedAt, 1, 64)
+        && ps.keys().hasAll([
+          'profileVisibility', 'personalizedRecommendations', 'saveSearchHistory',
+          'trackRecentlyViewed', 'notificationsEnabled', 'appUpdateNotifications',
+          'analyticsConsent', 'dataSharingOptIn', 'updatedAt'
+        ])
+        && ps.keys().hasOnly([
+          'profileVisibility', 'personalizedRecommendations', 'saveSearchHistory',
+          'trackRecentlyViewed', 'notificationsEnabled', 'appUpdateNotifications',
+          'analyticsConsent', 'dataSharingOptIn', 'updatedAt'
+        ]);
+    }
+
+    function isValidDataRequest(data, reqId) {
+      return data.id == reqId
+        && isValidId(data.userId)
+        && isBoundedString(data.userEmail, 3, 160)
+        && data.requestType in ['export', 'deletion']
+        && data.status in ['pending', 'completed', 'cancelled']
+        && (!('note' in data) || isBoundedString(data.note, 0, 600))
+        && (!('retentionDisclosure' in data) || isBoundedString(data.retentionDisclosure, 0, 600))
+        && isBoundedString(data.createdAt, 1, 64)
+        && isBoundedString(data.updatedAt, 1, 64)
+        && data.keys().hasAll(['id', 'userId', 'userEmail', 'requestType', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'userId', 'userEmail', 'requestType', 'status', 'note', 'retentionDisclosure', 'createdAt', 'updatedAt']);
+    }
+
     function isValidUserProfile(data, uid) {
       return data.uid == uid
         && isBoundedString(data.displayName, 1, 80)
@@ -95,10 +132,11 @@ service cloud.firestore {
         && data.developerStatus in ['none', 'pending', 'approved', 'suspended']
         && data.emailVerified is bool
         && (!('developerProfile' in data) || isValidUserDeveloperProfile(data.developerProfile))
+        && (!('privacySettings' in data) || isValidPrivacySettings(data.privacySettings))
         && isBoundedString(data.createdAt, 1, 64)
         && isBoundedString(data.updatedAt, 1, 64)
         && data.keys().hasAll(['uid', 'displayName', 'email', 'role', 'developerStatus', 'emailVerified', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['uid', 'displayName', 'email', 'role', 'developerStatus', 'emailVerified', 'developerProfile', 'createdAt', 'updatedAt']);
+        && data.keys().hasOnly(['uid', 'displayName', 'email', 'role', 'developerStatus', 'emailVerified', 'developerProfile', 'privacySettings', 'createdAt', 'updatedAt']);
     }
 
     function isValidExternalDownload(ext) {
@@ -137,7 +175,7 @@ service cloud.firestore {
         && (!('privacyPolicyUrl' in pc) || pc.privacyPolicyUrl == null || isHttpsUrl(pc.privacyPolicyUrl))
         && (!('iconUrl' in pc) || pc.iconUrl == null || isHttpsUrl(pc.iconUrl))
         && (!('heroImage' in pc) || pc.heroImage == null || isValidMediaUrl(pc.heroImage))
-        && (!('screenshots' in pc) || (pc.screenshots is list && pc.screenshots.size() <= 8 && (pc.screenshots.size() == 0 || isValidMediaUrl(pc.screenshots[0]))))
+        && (!('screenshots' in pc) || (pc.screenshots is list && pc.screenshots.size() <= 8 && (pc.screenshots.size() == 0 || (isValidMediaUrl(pc.screenshots[0]) && isValidMediaUrl(pc.screenshots[pc.screenshots.size() - 1])))))
         && (!('shortDescription' in pc) || isBoundedString(pc.shortDescription, 10, 160))
         && (!('fullDescription' in pc) || isBoundedString(pc.fullDescription, 1, 3000))
         && (!('versionName' in pc) || isBoundedString(pc.versionName, 1, 40))
@@ -175,7 +213,7 @@ service cloud.firestore {
         && isBoundedString(data.createdAt, 1, 64)
         && isBoundedString(data.updatedAt, 1, 64)
         && (!('tags' in data) || (data.tags is list && data.tags.size() <= 10))
-        && (!('screenshots' in data) || (data.screenshots is list && data.screenshots.size() <= 8 && (data.screenshots.size() == 0 || isValidMediaUrl(data.screenshots[0]))))
+        && (!('screenshots' in data) || (data.screenshots is list && data.screenshots.size() <= 8 && (data.screenshots.size() == 0 || (isValidMediaUrl(data.screenshots[0]) && isValidMediaUrl(data.screenshots[data.screenshots.size() - 1])))))
         && (!('permissionsSummary' in data) || (data.permissionsSummary is list && data.permissionsSummary.size() <= 20))
         && (!('appType' in data) || data.appType in ['app', 'game'])
         && (!('trending' in data) || data.trending is bool)
@@ -623,7 +661,7 @@ service cloud.firestore {
                 incoming().role == existing().role
                 && incoming().developerStatus == existing().developerStatus
                 && incoming().diff(existing()).affectedKeys().hasOnly([
-                  'displayName', 'emailVerified', 'developerProfile', 'updatedAt'
+                  'displayName', 'emailVerified', 'developerProfile', 'privacySettings', 'updatedAt'
                 ])
               ) || (
                 // Open Developer Registration: any non-suspended user can activate their Developer account
@@ -636,13 +674,13 @@ service cloud.firestore {
                 && incoming().role == 'developer'
                 && incoming().developerStatus == 'approved'
                 && incoming().diff(existing()).affectedKeys().hasOnly([
-                  'displayName', 'emailVerified', 'role', 'developerStatus', 'developerProfile', 'updatedAt'
+                  'displayName', 'emailVerified', 'role', 'developerStatus', 'developerProfile', 'privacySettings', 'updatedAt'
                 ])
               )
             )
           )
         );
-      allow delete: if isValidId(uid) && isAdmin();
+      allow delete: if isValidId(uid) && isSignedIn() && (isAdmin() || (request.auth.uid == uid && existing().role != 'admin'));
     }
 
     // Registered developer profiles (PII isolation: owner or admin only)
@@ -677,7 +715,7 @@ service cloud.firestore {
             ])
           )
         );
-      allow delete: if isValidId(uid) && isAdmin();
+      allow delete: if isValidId(uid) && isSignedIn() && (isAdmin() || request.auth.uid == uid);
     }
 
     // Public developer projections (no emails stored here)
@@ -897,6 +935,33 @@ service cloud.firestore {
       allow list: if false;
       allow create, update: if isValidId(docId) && isAdmin() && isValidPlatformSettings(incoming());
       allow delete: if false;
+    }
+
+    // User privacy data export / account deletion requests (strict owner/admin isolation)
+    match /data_requests/{requestId} {
+      allow get: if isValidId(requestId) && isSignedIn() && (isAdmin() || existing().userId == request.auth.uid);
+      allow list: if isAdmin() || (isSignedIn() && existing().userId == request.auth.uid);
+      allow create: if isValidId(requestId)
+        && isSignedIn()
+        && incoming().userId == request.auth.uid
+        && incoming().status == 'pending'
+        && isValidDataRequest(incoming(), requestId);
+      allow update: if isValidId(requestId)
+        && isValidDataRequest(incoming(), requestId)
+        && incoming().id == existing().id
+        && incoming().userId == existing().userId
+        && incoming().requestType == existing().requestType
+        && incoming().createdAt == existing().createdAt
+        && (
+          isAdmin() || (
+            isSignedIn()
+            && existing().userId == request.auth.uid
+            && existing().status == 'pending'
+            && incoming().status == 'cancelled'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+          )
+        );
+      allow delete: if isValidId(requestId) && isAdmin();
     }
 
     // App submission & resubmission audit log

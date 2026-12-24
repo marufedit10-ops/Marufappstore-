@@ -19,6 +19,7 @@ import {
   X,
   Megaphone,
   CreditCard,
+  Activity,
 } from 'lucide-react';
 import { MarufLogoMark } from '../brand/MarufLogoMark';
 
@@ -35,6 +36,7 @@ export type AdminSectionId =
   | 'reviews'
   | 'reports'
   | 'notifications'
+  | 'firebase-monitor'
   | 'settings'
   | 'maintenance';
 
@@ -51,6 +53,7 @@ interface AdminSidebarProps {
     openReports: number;
     pendingPromotions?: number;
     paymentMethodsCount?: number;
+    pendingDataRequests?: number;
     maintenanceOn: boolean;
   };
 }
@@ -85,6 +88,7 @@ export function AdminSidebar({
     { id: 'reviews', label: 'Reviews', icon: MessageSquareText },
     { id: 'reports', label: 'Reports', icon: ShieldAlert, badge: badges.openReports },
     { id: 'notifications', label: 'Notifications', icon: Bell },
+    { id: 'firebase-monitor', label: 'Firebase Monitoring', icon: Activity, badge: badges.pendingDataRequests },
     { id: 'settings', label: 'Settings', icon: SlidersHorizontal },
     {
       id: 'maintenance',

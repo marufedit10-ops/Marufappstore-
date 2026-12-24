@@ -28,6 +28,7 @@ import type { DiscoverySortOption } from '../types/moderation';
 import { AppCard } from '../components/apps/AppCard';
 import { AppIconTile } from '../components/apps/AppIconTile';
 import { CategoryIcon } from '../components/apps/CategoryIcon';
+import { RecommendedAppsShelf } from '../components/apps/RecommendedAppsShelf';
 import { SponsoredSection } from '../components/promotions/SponsoredShowcase';
 
 const FALLBACK_TERMS = [
@@ -38,7 +39,7 @@ const FALLBACK_TERMS = [
 ];
 
 export function SearchPage() {
-  const { apps, settings } = useStore();
+  const { apps, settings, hasMoreApps, loadingMoreApps, loadMoreApps } = useStore();
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const [recentSearches, setRecentSearches] = useState<string[]>(loadRecentSearches);
@@ -231,6 +232,14 @@ export function SearchPage() {
             </section>
           )}
 
+          {/* Recommended apps right under the search bar */}
+          <RecommendedAppsShelf
+            title="Recommended for You"
+            maxItems={6}
+            showDownloadButton
+            includeSponsoredSuggested
+          />
+
           {/* Popular Searches — wide obsidian liquid-glass trend rows matching Panel 4 */}
           <section className="space-y-3.5">
             <h2 className="font-display text-base sm:text-lg font-semibold text-[#F7F7FA] inline-flex items-center gap-2">
@@ -399,6 +408,18 @@ export function SearchPage() {
                 className="gold-button px-5 py-2.5 rounded-full text-xs font-semibold"
               >
                 Back to Search
+              </button>
+            </div>
+          )}
+          {hasMoreApps && (
+            <div className="flex justify-center pt-2">
+              <button
+                type="button"
+                disabled={loadingMoreApps}
+                onClick={() => void loadMoreApps()}
+                className="gold-outline-button px-6 py-2.5 rounded-full text-xs font-semibold disabled:opacity-50"
+              >
+                {loadingMoreApps ? 'Loading more apps...' : 'Load More Apps'}
               </button>
             </div>
           )}

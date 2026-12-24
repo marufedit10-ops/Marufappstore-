@@ -4,8 +4,11 @@ import {
   useState,
   useCallback,
   useEffect,
+  useRef,
   type ReactNode,
 } from 'react';
+import { deleteUser } from 'firebase/auth';
+import type { DocumentData, QueryDocumentSnapshot } from 'firebase/firestore';
 import type {
   AppListing,
   AppReview,
@@ -23,15 +26,27 @@ import type {
   ReportType,
 } from '../types/moderation';
 import type {
+  DataRequestRecord,
   DeveloperApplication,
   DeveloperRecord,
   DeveloperSocialLinks,
   DeveloperStatus,
   DeveloperType,
+  UserPrivacySettings,
   UserProfile,
   UserRole,
 } from '../types/user';
+import { firebaseAuth } from '../config/firebase';
 import { firestoreRepo } from '../services/storeRepository';
+import { invalidateAllPublicCaches } from '../utils/publicCache';
+import {
+  buildUserDataExport,
+  clearAllLocalUserActivity,
+  loadRecentSearches,
+  loadRecentlyViewed,
+  loadUserPreferences,
+  saveUserPreferences,
+} from '../utils/userPreferences';
 import { computeAverageRating, slugify } from '../utils/catalog';
 import {
   toSafeInternalPath,
@@ -140,12 +155,28 @@ interface StoreContextValue {
   reports: AppReport[];
   auditLogs: AuditLog[];
   notifications: PlatformNotification[];
+  dataRequests: DataRequestRecord[];
+  hasMoreApps: boolean;
+  loadingMoreApps: boolean;
   settings: PlatformSettings;
-  loadReviewsForApp: (appId: string) => Promise<void>;
-  loadVersionsForApp: (appId: string) => Promise<void>;
+  loadReviewsForApp: (appId: string, force?: boolean) => Promise<void>;
+  loadVersionsForApp: (appId: string, force?: boolean) => Promise<void>;
   loadAllReviewsAdmin: () => Promise<void>;
+  loadMoreApps: () => Promise<void>;
   refreshAll: () => Promise<void>;
   seedSampleCatalog: () => Promise<{ ok: boolean; count?: number; error?: string }>;
+  savePrivacySettings: (
+    next: Omit<UserPrivacySettings, 'updatedAt'>,
+  ) => Promise<{ ok: boolean; error?: string }>;
+  exportMyAccountData: () => { ok: boolean; json?: string; filename?: string; error?: string };
+  requestAccountDeletion: (
+    note?: string,
+  ) => Promise<{ ok: boolean; deleted?: boolean; ticketCreated?: boolean; message: string }>;
+  updateDataRequestStatusAdmin: (
+    requestId: string,
+    status: DataRequestRecord['status'],
+    note?: string,
+  ) => Promise<{ ok: boolean; error?: string }>;
   toggleWishlist: (app: AppListing) => void;
   isWishlisted: (appId: string) => boolean;
   recordDownloadClick: (app: AppListing) => void;
@@ -243,16 +274,26 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const [reports, setReports] = useState<AppReport[]>([]);
   const [auditLogs, setAuditLogs] = useState<AuditLog[]>([]);
   const [notifications, setNotifications] = useState<PlatformNotification[]>([]);
+  const [dataRequests, setDataRequests] = useState<DataRequestRecord[]>([]);
+  const [hasMoreApps, setHasMoreApps] = useState(false);
+  const [loadingMoreApps, setLoadingMoreApps] = useState(false);
   const [settings, setSettings] = useState<PlatformSettings>(DEFAULT_SETTINGS);
 
-  const loadData = useCallback(async () => {
+  const appsCursorRef = useRef<QueryDocumentSnapshot<DocumentData> | null>(null);
+  const loadedReviewsAtRef = useRef<Map<string, number>>(new Map());
+  const loadedVersionsAtRef = useRef<Map<string, number>>(new Map());
+  const lastDownloadClickRef = useRef<Map<string, number>>(new Map());
+
+  const loadData = useCallback(async (bypassCache = false) => {
     setLoadingData(true);
     try {
       const [remoteSettings, pubApps, remoteNotifs] = await Promise.all([
-        firestoreRepo.fetchSettings(),
-        firestoreRepo.fetchPublishedApps(),
-        firestoreRepo.fetchNotifications(),
+        firestoreRepo.fetchSettings({ bypassCache }),
+        firestoreRepo.fetchPublishedApps({ bypassCache }),
+        firestoreRepo.fetchNotifications({ bypassCache }),
       ]);
+      setHasMoreApps(pubApps.length >= 24);
+      appsCursorRef.current = null;
       setSettings(remoteSettings);
       setNotifications(remoteNotifs);
 
@@ -265,6 +306,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         setDeveloperApplications([]);
         setReports([]);
         setAuditLogs([]);
+        setDataRequests([]);
         setDownloadLogs([]);
         setAllDownloadLogs([]);
         try {
@@ -274,6 +316,20 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           setWishlists({ guest: [] });
         }
         return;
+      }
+
+      if (user.privacySettings) {
+        saveUserPreferences({
+          ...loadUserPreferences(),
+          profileVisibility: user.privacySettings.profileVisibility,
+          personalizedRecommendations: user.privacySettings.personalizedRecommendations,
+          saveSearchHistory: user.privacySettings.saveSearchHistory,
+          trackRecentlyViewed: user.privacySettings.trackRecentlyViewed,
+          notificationsEnabled: user.privacySettings.notificationsEnabled,
+          appUpdateNotifications: user.privacySettings.appUpdateNotifications,
+          analyticsConsent: user.privacySettings.analyticsConsent,
+          dataSharingOptIn: user.privacySettings.dataSharingOptIn,
+        });
       }
 
       const [myWishlist, myLogs, myDevRec, myDevApp] = await Promise.all([
@@ -289,12 +345,14 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       setMyDeveloperProfile(myDevRec);
 
       if (user.role === 'admin') {
-        const [allApps, adminData, globalDlLogs] = await Promise.all([
+        const [allApps, adminData, globalDlLogs, allDataReqs] = await Promise.all([
           firestoreRepo.fetchAllAppsAdmin(),
           firestoreRepo.fetchAdminCollections(),
           firestoreRepo.fetchAllDownloadLogsAdmin().catch(() => []),
+          firestoreRepo.fetchAllDataRequestsAdmin().catch(() => []),
         ]);
         setApps(allApps);
+        setHasMoreApps(false);
         setUsers(adminData.users);
         setDevelopers(adminData.developers);
         setAppSubmissions(adminData.appSubmissions);
@@ -302,23 +360,12 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         setReports(adminData.reports);
         setAuditLogs(adminData.auditLogs);
         setAllDownloadLogs(globalDlLogs);
-        const reviewCandidateIds = allApps
-          .filter((a) => a.ratingCount > 0 || a.status === 'published')
-          .slice(0, 25)
-          .map((a) => a.id);
-        if (reviewCandidateIds.length > 0) {
-          const allReviews = await firestoreRepo.fetchAllReviewsAdmin(reviewCandidateIds).catch(() => []);
-          setReviews((prev) => {
-            const merged = new Map<string, AppReview>();
-            prev.forEach((r) => merged.set(r.id, r));
-            allReviews.forEach((r) => merged.set(r.id, r));
-            return Array.from(merged.values());
-          });
-        }
+        setDataRequests(allDataReqs);
       } else if (user.role === 'developer') {
-        const [devApps, devSubs] = await Promise.all([
+        const [devApps, devSubs, myReqs] = await Promise.all([
           firestoreRepo.fetchDeveloperApps(user.uid).catch(() => []),
           firestoreRepo.fetchDeveloperSubmissions(user.uid).catch(() => []),
+          firestoreRepo.fetchMyDataRequests(user.uid).catch(() => []),
         ]);
         const merged = new Map<string, AppListing>();
         pubApps.forEach((a) => merged.set(a.id, a));
@@ -326,12 +373,15 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         setApps(Array.from(merged.values()));
         setAppSubmissions(devSubs);
         setDevelopers(myDevRec ? [myDevRec] : []);
+        setDataRequests(myReqs);
         setAllDownloadLogs([]);
       } else {
+        const myReqs = await firestoreRepo.fetchMyDataRequests(user.uid).catch(() => []);
         setApps(pubApps);
         setDevelopers([]);
         setAppSubmissions([]);
         setDeveloperApplications(myDevApp ? [myDevApp] : []);
+        setDataRequests(myReqs);
         setAllDownloadLogs([]);
       }
     } catch {
@@ -346,9 +396,14 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     void loadData();
   }, [authReady, loadData]);
 
-  const loadReviewsForApp = useCallback(async (appId: string) => {
+  const DETAIL_TTL_MS = 2 * 60 * 1000;
+
+  const loadReviewsForApp = useCallback(async (appId: string, force = false) => {
+    const lastLoaded = loadedReviewsAtRef.current.get(appId) || 0;
+    if (!force && Date.now() - lastLoaded < DETAIL_TTL_MS) return;
     try {
       const appReviews = await firestoreRepo.fetchAppReviews(appId);
+      loadedReviewsAtRef.current.set(appId, Date.now());
       setReviews((prev) => [
         ...prev.filter((r) => r.appId !== appId),
         ...appReviews,
@@ -358,9 +413,12 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     }
   }, []);
 
-  const loadVersionsForApp = useCallback(async (appId: string) => {
+  const loadVersionsForApp = useCallback(async (appId: string, force = false) => {
+    const lastLoaded = loadedVersionsAtRef.current.get(appId) || 0;
+    if (!force && Date.now() - lastLoaded < DETAIL_TTL_MS) return;
     try {
       const history = await firestoreRepo.fetchAppVersions(appId);
+      loadedVersionsAtRef.current.set(appId, Date.now());
       setAppVersions((prev) => ({
         ...prev,
         [appId]: history,
@@ -370,17 +428,46 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     }
   }, []);
 
+  const loadMoreApps = useCallback(async () => {
+    if (loadingMoreApps || !hasMoreApps || user?.role === 'admin') return;
+    setLoadingMoreApps(true);
+    try {
+      const page = await firestoreRepo.fetchPublishedAppsPage(12, appsCursorRef.current);
+      appsCursorRef.current = page.lastDoc;
+      setHasMoreApps(page.hasMore);
+      if (page.items.length > 0) {
+        setApps((prev) => {
+          const merged = new Map<string, AppListing>();
+          prev.forEach((a) => merged.set(a.id, a));
+          page.items.forEach((a) => merged.set(a.id, a));
+          return Array.from(merged.values());
+        });
+      }
+    } finally {
+      setLoadingMoreApps(false);
+    }
+  }, [hasMoreApps, loadingMoreApps, user?.role]);
+
   const loadAllReviewsAdmin = useCallback(async () => {
     if (user?.role !== 'admin') return;
     try {
       const candidateIds = apps.slice(0, 40).map((a) => a.id);
       if (candidateIds.length === 0) return;
       const allReviews = await firestoreRepo.fetchAllReviewsAdmin(candidateIds);
+      const now = Date.now();
+      candidateIds.forEach((id) => loadedReviewsAtRef.current.set(id, now));
       setReviews(allReviews);
     } catch {
       // Ignore transient review read failures
     }
   }, [apps, user]);
+
+  const refreshAll = useCallback(async () => {
+    invalidateAllPublicCaches();
+    loadedReviewsAtRef.current.clear();
+    loadedVersionsAtRef.current.clear();
+    await loadData(true);
+  }, [loadData]);
 
   const makeAudit = useCallback(
     (
@@ -449,15 +536,21 @@ export function StoreProvider({ children }: { children: ReactNode }) {
 
   const recordDownloadClick = useCallback(
     (app: AppListing) => {
+      // 15-second per-app cooldown to prevent duplicate counter/log writes on rapid taps.
+      const nowMs = Date.now();
+      const prevMs = lastDownloadClickRef.current.get(app.id) || 0;
+      if (nowMs - prevMs < 15_000) return;
+      lastDownloadClickRef.current.set(app.id, nowMs);
+
       const entry: DownloadLogEntry = {
-        id: `dl-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+        id: `dl-${nowMs}-${Math.floor(Math.random() * 1000)}`,
         appId: app.id,
         appName: app.name,
         appSlug: app.slug,
         versionName: app.currentVersion.versionName,
         hostDomain: app.externalDownload.hostDomain,
         userId: user?.uid || null,
-        createdAt: new Date().toISOString(),
+        createdAt: new Date(nowMs).toISOString(),
       };
       setApps((prev) =>
         prev.map((a) => (a.id === app.id ? { ...a, clickCount: a.clickCount + 1 } : a)),
@@ -2034,6 +2127,229 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     }
   }, [loadData, user]);
 
+  const savePrivacySettings = useCallback(
+    async (
+      next: Omit<UserPrivacySettings, 'updatedAt'>,
+    ): Promise<{ ok: boolean; error?: string }> => {
+      if (!user) return { ok: true };
+      const cur = user.privacySettings;
+      if (
+        cur &&
+        cur.profileVisibility === next.profileVisibility &&
+        cur.personalizedRecommendations === next.personalizedRecommendations &&
+        cur.saveSearchHistory === next.saveSearchHistory &&
+        cur.trackRecentlyViewed === next.trackRecentlyViewed &&
+        cur.notificationsEnabled === next.notificationsEnabled &&
+        cur.appUpdateNotifications === next.appUpdateNotifications &&
+        cur.analyticsConsent === next.analyticsConsent &&
+        cur.dataSharingOptIn === next.dataSharingOptIn
+      ) {
+        return { ok: true };
+      }
+      const payload: UserPrivacySettings = {
+        ...next,
+        updatedAt: new Date().toISOString(),
+      };
+      try {
+        await firestoreRepo.saveUserPrivacySettings(user.uid, payload);
+        refreshProfile({ ...user, privacySettings: payload, updatedAt: payload.updatedAt });
+        return { ok: true };
+      } catch (err) {
+        return {
+          ok: false,
+          error: err instanceof Error ? err.message : 'Unable to save privacy settings.',
+        };
+      }
+    },
+    [refreshProfile, user],
+  );
+
+  const exportMyAccountData = useCallback(() => {
+    if (!user) return { ok: false, error: 'Sign in required to export account data.' };
+    const saved = wishlists[user.uid] || [];
+    const dlHistory = downloadLogs.filter((d) => d.userId === user.uid);
+    const myReviews = reviews.filter((r) => r.userId === user.uid);
+    const prefs = loadUserPreferences();
+    const json = buildUserDataExport({
+      profile: {
+        uid: user.uid,
+        displayName: user.displayName,
+        email: user.email,
+        role: user.role,
+        developerStatus: user.developerStatus,
+        emailVerified: user.emailVerified,
+        privacySettings: user.privacySettings || null,
+        createdAt: user.createdAt,
+        updatedAt: user.updatedAt,
+      },
+      developerRecord: myDeveloperProfile ? { ...myDeveloperProfile } : null,
+      savedApps: saved,
+      downloadHistory: dlHistory,
+      reviews: myReviews,
+      preferences: prefs,
+      recentSearches: loadRecentSearches(),
+      recentlyViewed: loadRecentlyViewed(),
+    });
+    const dateTag = new Date().toISOString().slice(0, 10);
+    return {
+      ok: true,
+      json,
+      filename: `maruf-app-store-data-${dateTag}.json`,
+    };
+  }, [downloadLogs, myDeveloperProfile, reviews, user, wishlists]);
+
+  const requestAccountDeletion = useCallback(
+    async (
+      note?: string,
+    ): Promise<{ ok: boolean; deleted?: boolean; ticketCreated?: boolean; message: string }> => {
+      if (!user) {
+        return { ok: false, message: 'Sign in required to request account deletion.' };
+      }
+      const now = new Date().toISOString();
+      const retentionDisclosure =
+        'Immutable audit logs, completed payment records, and moderation or abuse reports may be retained where required for security, legal, or accounting reasons.';
+
+      // Owner/admin accounts or accounts that cannot delete directly create a tracked deletion request.
+      const isProtectedAdmin =
+        user.role === 'admin' || user.email.toLowerCase() === 'marufonrage8@gmail.com';
+      if (isProtectedAdmin) {
+        const req: DataRequestRecord = {
+          id: `dreq-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          userId: user.uid,
+          userEmail: user.email,
+          requestType: 'deletion',
+          status: 'pending',
+          note: note?.trim().slice(0, 500) || 'Admin account deletion request (requires manual handoff).',
+          retentionDisclosure,
+          createdAt: now,
+          updatedAt: now,
+        };
+        try {
+          await firestoreRepo.saveDataRequest(req);
+          setDataRequests((prev) => [req, ...prev]);
+          return {
+            ok: true,
+            ticketCreated: true,
+            message:
+              'Admin accounts cannot self-delete directly. A deletion request has been logged for safe ownership review.',
+          };
+        } catch (err) {
+          return {
+            ok: false,
+            message: err instanceof Error ? err.message : 'Unable to submit deletion request.',
+          };
+        }
+      }
+
+      // Attempt safe self-deletion of user-owned records and Firebase Auth account.
+      try {
+        const mySaved = wishlists[user.uid] || [];
+        await Promise.all(
+          mySaved.map((item) => firestoreRepo.removeWishlistItem(user.uid, item.appId).catch(() => {})),
+        );
+        if (myDeveloperProfile) {
+          await firestoreRepo.deleteDeveloperProfile(user.uid).catch(() => {});
+        }
+        await firestoreRepo.deleteUser(user.uid);
+        clearAllLocalUserActivity();
+
+        const fbUser = firebaseAuth.currentUser;
+        if (fbUser && fbUser.uid === user.uid) {
+          try {
+            await deleteUser(fbUser);
+            return {
+              ok: true,
+              deleted: true,
+              message: 'Your account profile and login have been deleted.',
+            };
+          } catch {
+            // Re-authentication may be required by Firebase Auth; keep request tracked cleanly.
+            return {
+              ok: true,
+              deleted: true,
+              message:
+                'Your profile data has been removed. For security, sign in again if you also wish to remove your sign-in credential immediately.',
+            };
+          }
+        }
+        return {
+          ok: true,
+          deleted: true,
+          message: 'Your profile and personal activity data have been deleted.',
+        };
+      } catch {
+        // Fallback to tracked pending deletion request if rules or network prevent immediate deletion.
+        const req: DataRequestRecord = {
+          id: `dreq-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          userId: user.uid,
+          userEmail: user.email,
+          requestType: 'deletion',
+          status: 'pending',
+          note: note?.trim().slice(0, 500) || 'User requested account deletion.',
+          retentionDisclosure,
+          createdAt: now,
+          updatedAt: now,
+        };
+        try {
+          await firestoreRepo.saveDataRequest(req);
+          setDataRequests((prev) => [req, ...prev]);
+          return {
+            ok: true,
+            ticketCreated: true,
+            message:
+              'Your deletion request has been submitted for administrator processing.',
+          };
+        } catch (innerErr) {
+          return {
+            ok: false,
+            message: innerErr instanceof Error ? innerErr.message : 'Unable to process deletion request.',
+          };
+        }
+      }
+    },
+    [myDeveloperProfile, user, wishlists],
+  );
+
+  const updateDataRequestStatusAdmin = useCallback(
+    async (
+      requestId: string,
+      status: DataRequestRecord['status'],
+      note?: string,
+    ): Promise<{ ok: boolean; error?: string }> => {
+      if (user?.role !== 'admin') return { ok: false, error: 'Admin access required.' };
+      const now = new Date().toISOString();
+      try {
+        await firestoreRepo.updateDataRequestAdmin(requestId, {
+          status,
+          ...(note !== undefined ? { note: note.trim().slice(0, 500) } : {}),
+          updatedAt: now,
+        });
+        setDataRequests((prev) =>
+          prev.map((r) =>
+            r.id === requestId
+              ? { ...r, status, note: note !== undefined ? note.trim().slice(0, 500) : r.note, updatedAt: now }
+              : r,
+          ),
+        );
+        const log = makeAudit(
+          `data_request.${status}`,
+          'user',
+          requestId,
+          `Marked data request ${requestId} as ${status}.`,
+        );
+        setAuditLogs((prev) => [log, ...prev]);
+        void firestoreRepo.addAuditLog(log).catch(() => {});
+        return { ok: true };
+      } catch (err) {
+        return {
+          ok: false,
+          error: err instanceof Error ? err.message : 'Unable to update request.',
+        };
+      }
+    },
+    [makeAudit, user],
+  );
+
   return (
     <StoreContext.Provider
       value={{
@@ -2052,12 +2368,20 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         reports,
         auditLogs,
         notifications,
+        dataRequests,
+        hasMoreApps,
+        loadingMoreApps,
         settings,
         loadReviewsForApp,
         loadVersionsForApp,
         loadAllReviewsAdmin,
-        refreshAll: loadData,
+        loadMoreApps,
+        refreshAll,
         seedSampleCatalog,
+        savePrivacySettings,
+        exportMyAccountData,
+        requestAccountDeletion,
+        updateDataRequestStatusAdmin,
         toggleWishlist,
         isWishlisted,
         recordDownloadClick,

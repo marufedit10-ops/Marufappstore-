@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useMemo } from 'react';
 import { Link } from 'react-router-dom';
 import {
   ArrowRight,
@@ -8,17 +8,11 @@ import {
   Gamepad2,
   LayoutGrid,
   ShieldCheck,
-  Sparkles,
   Star,
 } from 'lucide-react';
-import { getCategoryMeta, normalizeCategorySlug } from '../config/brand';
+import { getCategoryMeta } from '../config/brand';
 import { useStore } from '../contexts/StoreContext';
 import { filterAndSortApps, formatDate, isAppVisible } from '../utils/catalog';
-import {
-  loadRecentlyViewed,
-  loadUserPreferences,
-  PREFS_UPDATED_EVENT,
-} from '../utils/userPreferences';
 import { MarufCubeSculpture } from '../components/brand/HeroSculptures';
 import { AppIconTile } from '../components/apps/AppIconTile';
 import { SmartMediaImage } from '../components/apps/SmartMediaImage';
@@ -33,30 +27,8 @@ const POPULAR_ORBS = [
 
 export function HomePage() {
   const { apps, settings } = useStore();
-  const [prefsTick, setPrefsTick] = useState(0);
-
-  useEffect(() => {
-    const onPrefs = () => setPrefsTick((t) => t + 1);
-    window.addEventListener(PREFS_UPDATED_EVENT, onPrefs);
-    return () => window.removeEventListener(PREFS_UPDATED_EVENT, onPrefs);
-  }, []);
 
   const visibleApps = useMemo(() => apps.filter(isAppVisible), [apps]);
-
-  const userPrefs = useMemo(
-    () =>
-      loadUserPreferences({
-        defaultSort: settings.defaultSort || 'popular',
-        personalizedRecommendations: settings.enablePersonalizedRecommendations !== false,
-        appUpdateNotifications: settings.defaultReleaseNotifications !== false,
-      }),
-    [
-      prefsTick,
-      settings.defaultSort,
-      settings.enablePersonalizedRecommendations,
-      settings.defaultReleaseNotifications,
-    ],
-  );
 
   const hotPicks = useMemo(() => {
     const curated = visibleApps.filter((a) => a.featured || a.trending);
@@ -66,27 +38,6 @@ export function HomePage() {
     });
     return ranked.slice(0, 4);
   }, [visibleApps]);
-
-  const recommendedApps = useMemo(() => {
-    if (
-      settings.enablePersonalizedRecommendations === false ||
-      !userPrefs.personalizedRecommendations
-    ) {
-      return [];
-    }
-    const recentCats = new Set(
-      loadRecentlyViewed().map((item) => normalizeCategorySlug(item.categorySlug)),
-    );
-    const preferredSet = new Set([
-      ...userPrefs.preferredCategories.map(normalizeCategorySlug),
-      ...recentCats,
-    ]);
-    if (preferredSet.size === 0) return [];
-    return visibleApps
-      .filter((a) => preferredSet.has(normalizeCategorySlug(a.categorySlug)))
-      .sort((a, b) => (b.avgRating || 0) - (a.avgRating || 0) || (b.clickCount || 0) - (a.clickCount || 0))
-      .slice(0, 6);
-  }, [visibleApps, settings.enablePersonalizedRecommendations, userPrefs, prefsTick]);
 
   const recentlyUpdated = useMemo(
     () =>
@@ -316,58 +267,9 @@ export function HomePage() {
         )}
       </section>
 
-      {/* Home Featured & Spotlight & Suggested Sponsored Placements (shown only when active campaigns exist) */}
+      {/* Home Featured & Spotlight Sponsored Placements (shown only when active campaigns exist) */}
       <SponsoredSection placement="spotlight" variant="spotlight" />
       <SponsoredSection placement="home_featured" variant="featured_grid" />
-      <SponsoredSection placement="suggested_for_you" variant="suggested_strip" />
-
-      {/* Personalized Recommended for You Shelf (real matches only, respects user + admin toggle) */}
-      {recommendedApps.length > 0 && (
-        <section className="space-y-4">
-          <div className="flex items-center justify-between gap-4">
-            <h2 className="font-display text-lg sm:text-xl font-semibold text-[#F7F7FA] inline-flex items-center gap-2">
-              <Sparkles className="w-5 h-5 text-[#F4CF6A]" aria-hidden="true" />
-              <span>Recommended for You</span>
-            </h2>
-            <Link
-              to="/profile"
-              className="inline-flex items-center gap-1 text-xs sm:text-sm font-medium text-[#F4CF6A] hover:underline whitespace-nowrap shrink-0"
-            >
-              <span>Preferences</span>
-              <ArrowRight className="w-3.5 h-3.5" />
-            </Link>
-          </div>
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-            {recommendedApps.map((app) => {
-              const meta = getCategoryMeta(app.categorySlug);
-              return (
-                <Link
-                  key={app.id}
-                  to={`/apps/${app.slug}`}
-                  className="group glass-subtle glass-panel-hover rounded-2xl p-3.5 flex items-center gap-3"
-                >
-                  <AppIconTile
-                    glyph={app.iconGlyph}
-                    iconUrl={app.iconUrl}
-                    name={app.name}
-                    size="md"
-                    goldAccent={app.featured}
-                  />
-                  <div className="min-w-0 flex-1">
-                    <h3 className="text-sm font-semibold text-[#F7F7FA] group-hover:text-[#F4CF6A] truncate transition-colors">
-                      {app.name}
-                    </h3>
-                    <p className="text-xs text-[#A8A8B3] truncate">
-                      {meta.name} · v{app.currentVersion.versionName}
-                    </p>
-                  </div>
-                  <ArrowRight className="w-4 h-4 text-[#74747F] group-hover:text-[#F4CF6A] shrink-0 transition-colors" />
-                </Link>
-              );
-            })}
-          </div>
-        </section>
-      )}
 
       {/* Recently Updated Apps Shelf (shown only when catalog exceeds Hot Picks) */}
       {recentlyUpdated.length > hotPicks.length && (

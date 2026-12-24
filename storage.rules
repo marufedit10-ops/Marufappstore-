@@ -1,0 +1,43 @@
+rules_version = '2';
+
+// MARUF APP STORE — Reference Firebase Storage Security Rules
+// NOTE: This application currently uses external HTTPS URLs only and does NOT store APK files
+// or initialize Firebase Storage on the client. Deploy these rules in Firebase Console if you
+// ever enable Storage for image assets (icons, banners, screenshots).
+service firebase.storage {
+  match /b/{bucket}/o {
+    // Default deny everything
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isAllowedImage() {
+      return request.resource != null
+        && request.resource.size > 0
+        && request.resource.size <= 5 * 1024 * 1024
+        && request.resource.contentType.matches('image/(png|jpeg|webp|avif)');
+    }
+
+    // Public image assets uploaded by their owner (never APK binaries or executables)
+    match /public/users/{uid}/{fileName} {
+      allow read: if true;
+      allow create, update: if isSignedIn()
+        && request.auth.uid == uid
+        && fileName.matches('^[a-zA-Z0-9_\\-]+\\.(png|jpg|jpeg|webp|avif)$')
+        && isAllowedImage();
+      allow delete: if isSignedIn() && request.auth.uid == uid;
+    }
+
+    // Explicitly block all APK/AAB/EXE uploads everywhere
+    match /{anyPath=**}.apk {
+      allow read, write: if false;
+    }
+    match /{anyPath=**}.aab {
+      allow read, write: if false;
+    }
+  }
+}

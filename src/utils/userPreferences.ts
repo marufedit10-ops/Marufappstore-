@@ -13,6 +13,9 @@ export interface UserDiscoveryPreferences {
   saveSearchHistory: boolean;
   notificationsEnabled: boolean;
   appUpdateNotifications: boolean;
+  profileVisibility: 'public' | 'private';
+  analyticsConsent: boolean;
+  dataSharingOptIn: boolean;
 }
 
 export interface RecentlyViewedApp {
@@ -34,6 +37,9 @@ export const DEFAULT_USER_PREFERENCES: UserDiscoveryPreferences = {
   saveSearchHistory: true,
   notificationsEnabled: true,
   appUpdateNotifications: true,
+  profileVisibility: 'public',
+  analyticsConsent: true,
+  dataSharingOptIn: false,
 };
 
 function isValidSort(val: unknown): val is DiscoverySortOption {
@@ -83,6 +89,18 @@ export function sanitizePreferences(
       typeof obj.appUpdateNotifications === 'boolean'
         ? obj.appUpdateNotifications
         : base.appUpdateNotifications,
+    profileVisibility:
+      obj.profileVisibility === 'private' || obj.profileVisibility === 'public'
+        ? obj.profileVisibility
+        : base.profileVisibility,
+    analyticsConsent:
+      typeof obj.analyticsConsent === 'boolean'
+        ? obj.analyticsConsent
+        : base.analyticsConsent,
+    dataSharingOptIn:
+      typeof obj.dataSharingOptIn === 'boolean'
+        ? obj.dataSharingOptIn
+        : base.dataSharingOptIn,
   };
 }
 
@@ -250,4 +268,39 @@ export function clearRecentlyViewed(): void {
     // ignore
   }
   emitPrefsUpdated();
+}
+
+export function clearAllLocalUserActivity(): void {
+  clearRecentSearches();
+  clearRecentlyViewed();
+}
+
+export function buildUserDataExport(input: {
+  profile: Record<string, unknown> | null;
+  developerRecord: Record<string, unknown> | null;
+  savedApps: unknown[];
+  downloadHistory: unknown[];
+  reviews: unknown[];
+  preferences: UserDiscoveryPreferences;
+  recentSearches: string[];
+  recentlyViewed: RecentlyViewedApp[];
+}): string {
+  return JSON.stringify(
+    {
+      exportedAt: new Date().toISOString(),
+      platform: 'MARUF APP STORE',
+      retentionNotice:
+        'Immutable security audit logs, completed payment records, and moderation/abuse reports may be retained where required for security, legal, or accounting purposes.',
+      account: input.profile,
+      developerProfile: input.developerRecord,
+      savedApps: input.savedApps,
+      downloadHistory: input.downloadHistory,
+      reviews: input.reviews,
+      localPreferences: input.preferences,
+      localSearchHistory: input.recentSearches,
+      localRecentlyViewed: input.recentlyViewed,
+    },
+    null,
+    2,
+  );
 }
