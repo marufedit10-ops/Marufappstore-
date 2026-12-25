@@ -29,10 +29,17 @@ import { promotionRepo } from '../services/promotionRepository';
 import {
   DEFAULT_PROMOTION_PLACEMENTS,
   DEFAULT_PROMOTION_SETTINGS,
+  buildAdminRemoveAppPatch,
+  buildCampaignSelectionPatch,
+  buildPackageCampaignDraft,
   buildPaymentSnapshot,
   buildTransactionClaimKey,
   computeEndDateIso,
   computeScheduledTransition,
+  getCampaignSelectedAppIds,
+  getPackageMaxApps,
+  isAppEligibleForPromotion,
+  validateCampaignAppSelection,
   validatePaymentSubmissionInput,
 } from '../utils/promotionEngine';
 import { validateExternalUrl, validateImageUrl } from '../utils/urlValidator';
@@ -53,11 +60,20 @@ function getOrCreateVisitorHash(): string {
 }
 
 export interface CreateCampaignInput {
-  app: AppListing;
+  app?: AppListing;
   pkg: PromotionPackage;
   placement: PromotionPlacementId;
   startAtIso: string;
   submitNow: boolean;
+  bannerHeadline?: string;
+  bannerSubtitle?: string;
+  bannerImageUrl?: string;
+}
+
+export interface SaveCampaignAppsInput {
+  campaignId: string;
+  selectedAppIds: string[];
+  startAtIso: string;
   bannerHeadline?: string;
   bannerSubtitle?: string;
   bannerImageUrl?: string;
@@ -99,6 +115,9 @@ interface PromotionContextValue {
   // Developer actions
   createCampaign: (input: CreateCampaignInput) => Promise<{ ok: boolean; error?: string; campaign?: PromotionCampaign }>;
   submitDraftCampaign: (campaignId: string) => Promise<{ ok: boolean; error?: string }>;
+  saveCampaignAppsAndSchedule: (
+    input: SaveCampaignAppsInput,
+  ) => Promise<{ ok: boolean; error?: string; campaign?: PromotionCampaign }>;
   submitPaymentProof: (
     input: SubmitPaymentProofInput,
   ) => Promise<{ ok: boolean; error?: string; payment?: PromotionPayment }>;
@@ -136,11 +155,24 @@ interface PromotionContextValue {
     action: 'approve' | 'reject' | 'pause' | 'resume' | 'cancel' | 'complete',
     note?: string,
   ) => Promise<{ ok: boolean; error?: string }>;
+  removeAppFromCampaignAdmin: (
+    campaignId: string,
+    appId: string,
+    note?: string,
+  ) => Promise<{ ok: boolean; error?: string }>;
   reconcileSchedulesAdmin: () => Promise<number>;
   seedStarterPromotionAdmin: () => Promise<number>;
   // Storefront tracking (anti-inflation guarded)
-  trackSponsoredImpression: (campaign: PromotionCampaign, placement: PromotionPlacementId) => void;
-  trackSponsoredClick: (campaign: PromotionCampaign, placement: PromotionPlacementId) => void;
+  trackSponsoredImpression: (
+    campaign: PromotionCampaign,
+    placement: PromotionPlacementId,
+    appId?: string,
+  ) => void;
+  trackSponsoredClick: (
+    campaign: PromotionCampaign,
+    placement: PromotionPlacementId,
+    appId?: string,
+  ) => void;
 }
 
 const PromotionContext = createContext<PromotionContextValue | undefined>(undefined);
@@ -161,6 +193,7 @@ export function PromotionProvider({ children }: { children: ReactNode }) {
   // In-memory guard alongside sessionStorage to avoid rapid duplicate impression/click writes
   const sessionImpressionRef = useRef<Set<string>>(new Set());
   const recentClickRef = useRef<Map<string, number>>(new Map());
+  const creatingCampaignLockRef = useRef<boolean>(false);
 
   const logAdminAudit = useCallback(
     async (action: string, targetId: string, summary: string) => {
@@ -211,7 +244,7 @@ export function PromotionProvider({ children }: { children: ReactNode }) {
       setSettings(promoSettings);
       setPaymentMethods(activeMethods);
 
-      if (user && (user.role === 'developer' && user.developerStatus === 'approved')) {
+      if (user && user.role === 'developer' && user.developerStatus === 'approved') {
         const [devCamps, devPays] = await Promise.all([
           promotionRepo.fetchDeveloperCampaigns(user.uid),
           promotionRepo.fetchDeveloperPayments(user.uid),
@@ -268,10 +301,33 @@ export function PromotionProvider({ children }: { children: ReactNode }) {
     );
   }, [user?.role, loadingPromotions, campaigns]);
 
+  // Keep local storefront/developer views synchronized when a campaign crosses its endAt timestamp
+  useEffect(() => {
+    if (campaigns.length === 0) return;
+    const timer = window.setInterval(() => {
+      const nowIso = new Date().toISOString();
+      const changes = campaigns
+        .map((c) => ({ id: c.id, nextStatus: computeScheduledTransition(c, nowIso) }))
+        .filter((x): x is { id: string; nextStatus: PromotionCampaignStatus } => Boolean(x.nextStatus));
+      if (changes.length === 0) return;
+
+      setCampaigns((prev) =>
+        prev.map((c) => {
+          const hit = changes.find((ch) => ch.id === c.id);
+          return hit ? { ...c, status: hit.nextStatus, updatedAt: nowIso } : c;
+        }),
+      );
+    }, 30_000);
+    return () => window.clearInterval(timer);
+  }, [campaigns]);
+
   const createCampaign = useCallback(
     async (
       input: CreateCampaignInput,
     ): Promise<{ ok: boolean; error?: string; campaign?: PromotionCampaign }> => {
+      if (creatingCampaignLockRef.current) {
+        return { ok: false, error: 'Campaign creation is already in progress. Please wait.' };
+      }
       if (!user) return { ok: false, error: 'Sign in required.' };
       const isDevOrAdmin =
         user.role === 'admin' || (user.role === 'developer' && user.developerStatus === 'approved');
@@ -281,16 +337,11 @@ export function PromotionProvider({ children }: { children: ReactNode }) {
         return { ok: false, error: 'Promotions are temporarily paused by administrators.' };
       }
 
-      if (input.app.status !== 'published') {
-        return { ok: false, error: 'Only published apps can be promoted.' };
-      }
-      if (user.role !== 'admin' && input.app.developerId !== user.uid) {
-        return { ok: false, error: 'You can only promote your own published applications.' };
-      }
-      if (!input.pkg.active) {
+      const livePkg = packages.find((p) => p.id === input.pkg.id) || input.pkg;
+      if (!livePkg.active) {
         return { ok: false, error: 'Selected package is currently inactive.' };
       }
-      if (!input.pkg.allowedPlacements.includes(input.placement)) {
+      if (!livePkg.allowedPlacements.includes(input.placement)) {
         return { ok: false, error: 'Selected placement is not included in this package.' };
       }
 
@@ -303,9 +354,16 @@ export function PromotionProvider({ children }: { children: ReactNode }) {
       const devOpenCount = campaigns.filter(
         (c) =>
           c.developerId === user.uid &&
-          ['draft', 'pending_payment', 'payment_submitted', 'payment_verified', 'pending_approval', 'approved', 'active'].includes(
-            c.status,
-          ),
+          [
+            'draft',
+            'pending_payment',
+            'payment_submitted',
+            'payment_verified',
+            'pending_approval',
+            'awaiting_app_selection',
+            'approved',
+            'active',
+          ].includes(c.status),
       ).length;
       if (user.role !== 'admin' && devOpenCount >= settings.maxCampaignsPerDeveloper) {
         return {
@@ -315,17 +373,24 @@ export function PromotionProvider({ children }: { children: ReactNode }) {
       }
 
       // Enforce package-level concurrent active campaign cap
-      if (input.pkg.maxActiveCampaigns > 0) {
+      if (livePkg.maxActiveCampaigns > 0) {
         const pkgActiveCount = campaigns.filter(
           (c) =>
-            c.packageId === input.pkg.id &&
+            c.packageId === livePkg.id &&
             ['approved', 'active'].includes(c.status),
         ).length;
-        if (pkgActiveCount >= input.pkg.maxActiveCampaigns) {
+        if (pkgActiveCount >= livePkg.maxActiveCampaigns) {
           return {
             ok: false,
-            error: `This package has reached its concurrent campaign limit (${input.pkg.maxActiveCampaigns}).`,
+            error: `This package has reached its concurrent campaign limit (${livePkg.maxActiveCampaigns}).`,
           };
+        }
+      }
+
+      // Optional legacy single-app validation if passed
+      if (input.app) {
+        if (!isAppEligibleForPromotion(input.app, user.role === 'admin' ? input.app.developerId : user.uid)) {
+          return { ok: false, error: 'Selected application must be published and eligible.' };
         }
       }
 
@@ -337,52 +402,44 @@ export function PromotionProvider({ children }: { children: ReactNode }) {
         }
       }
 
-      const now = new Date().toISOString();
       const startDate = new Date(input.startAtIso);
       if (Number.isNaN(startDate.getTime())) {
         return { ok: false, error: 'Invalid schedule start date.' };
       }
       const startAt = startDate.toISOString();
-      const endAt = computeEndDateIso(startAt, input.pkg.durationDays);
+      const now = new Date().toISOString();
 
-      const campaign: PromotionCampaign = {
-        id: `camp-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-        appId: input.app.id,
-        appSlug: input.app.slug,
-        appName: input.app.name,
-        appIconUrl: input.app.iconUrl,
-        appIconGlyph: input.app.iconGlyph,
-        appHeroImage: input.app.heroImage || input.app.screenshots?.[0],
-        categorySlug: input.app.categorySlug,
-        developerId: input.app.developerId,
-        developerName: input.app.developerName,
-        packageId: input.pkg.id,
-        packageName: input.pkg.name,
+      // Package-based purchase workflow starts with empty selection (`pending-selection`), locking price & limit snapshots
+      const campaign: PromotionCampaign = buildPackageCampaignDraft({
+        pkg: {
+          ...livePkg,
+          maxAppsPerCampaign: getPackageMaxApps(livePkg),
+        },
+        developerId: user.uid,
+        developerName: user.displayName || 'Developer',
         placement: input.placement,
-        price: Number(input.pkg.price),
-        currency: input.pkg.currency || settings.currency,
-        durationDays: Math.max(1, Math.round(input.pkg.durationDays)),
-        bannerHeadline: input.bannerHeadline?.trim() || undefined,
-        bannerSubtitle: input.bannerSubtitle?.trim() || undefined,
-        bannerImageUrl: input.bannerImageUrl?.trim() || undefined,
-        startAt,
-        endAt,
-        status: input.submitNow ? 'pending_payment' : 'draft',
-        paymentStatus: 'unpaid',
-        adminApproved: false,
-        impressions: 0,
-        uniqueImpressions: 0,
-        clicks: 0,
-        uniqueClicks: 0,
-        createdAt: now,
-        updatedAt: now,
-      };
+        startAtIso: startAt,
+        currencyFallback: settings.currency,
+        submitNow: input.submitNow,
+        bannerHeadline: input.bannerHeadline,
+        bannerSubtitle: input.bannerSubtitle,
+        bannerImageUrl: input.bannerImageUrl,
+        nowIso: now,
+      });
 
-      await promotionRepo.saveCampaign(campaign);
-      setCampaigns((prev) => [campaign, ...prev]);
-      return { ok: true, campaign };
+      creatingCampaignLockRef.current = true;
+      try {
+        await promotionRepo.saveCampaign(campaign);
+        setCampaigns((prev) => [campaign, ...prev]);
+        return { ok: true, campaign };
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Failed to save campaign.';
+        return { ok: false, error: msg };
+      } finally {
+        creatingCampaignLockRef.current = false;
+      }
     },
-    [user, settings, placements, campaigns, storeSettings.blockedDomains],
+    [user, settings, packages, placements, campaigns, storeSettings.blockedDomains],
   );
 
   const submitDraftCampaign = useCallback(
@@ -407,6 +464,109 @@ export function PromotionProvider({ children }: { children: ReactNode }) {
       return { ok: true };
     },
     [user, campaigns],
+  );
+
+  const saveCampaignAppsAndSchedule = useCallback(
+    async (
+      input: SaveCampaignAppsInput,
+    ): Promise<{ ok: boolean; error?: string; campaign?: PromotionCampaign }> => {
+      if (!user) return { ok: false, error: 'Sign in required.' };
+      const target = campaigns.find((c) => c.id === input.campaignId);
+      if (!target) return { ok: false, error: 'Campaign not found.' };
+
+      const startDate = new Date(input.startAtIso);
+      if (Number.isNaN(startDate.getTime())) {
+        return { ok: false, error: 'Select a valid campaign start date and time.' };
+      }
+
+      if (input.bannerImageUrl?.trim()) {
+        const urlCheck = validateExternalUrl(input.bannerImageUrl.trim(), storeSettings.blockedDomains);
+        if (!urlCheck.valid) {
+          return { ok: false, error: `Banner image URL error: ${urlCheck.error}` };
+        }
+      }
+
+      const validation = validateCampaignAppSelection({
+        campaign: target,
+        selectedAppIds: input.selectedAppIds,
+        allApps: apps,
+        developerId: user.uid,
+        isAdmin: user.role === 'admin',
+      });
+      if (!validation.ok) {
+        return { ok: false, error: validation.error };
+      }
+
+      const nowIso = new Date().toISOString();
+      const startAtIso = startDate.toISOString();
+      const finalPatch = buildCampaignSelectionPatch({
+        campaign: target,
+        selectedApps: validation.selectedApps,
+        snapshots: validation.snapshots,
+        startAtIso,
+        nowIso,
+      });
+
+      const fullPatch: Partial<PromotionCampaign> = {
+        ...finalPatch,
+        bannerHeadline:
+          input.bannerHeadline !== undefined
+            ? input.bannerHeadline.trim() || undefined
+            : target.bannerHeadline,
+        bannerSubtitle:
+          input.bannerSubtitle !== undefined
+            ? input.bannerSubtitle.trim() || undefined
+            : target.bannerSubtitle,
+        bannerImageUrl:
+          input.bannerImageUrl !== undefined
+            ? input.bannerImageUrl.trim() || undefined
+            : target.bannerImageUrl,
+      };
+
+      try {
+        // Respect Firestore Security Rules 10-document read ceiling (user/dev + up to 8 app ownership reads per write)
+        if (user.role !== 'admin' && validation.selectedApps.length > 8) {
+          let cursor = 8;
+          const firstChunkApps = validation.selectedApps.slice(0, 8);
+          const firstPatch: Partial<PromotionCampaign> = {
+            ...buildCampaignSelectionPatch({
+              campaign: target,
+              selectedApps: firstChunkApps,
+              snapshots: validation.snapshots.slice(0, 8),
+              startAtIso,
+              nowIso,
+            }),
+            bannerHeadline: fullPatch.bannerHeadline,
+            bannerSubtitle: fullPatch.bannerSubtitle,
+            bannerImageUrl: fullPatch.bannerImageUrl,
+          };
+          await promotionRepo.updateCampaignFields(target.id, firstPatch);
+
+          while (cursor < validation.selectedApps.length) {
+            cursor = Math.min(validation.selectedApps.length, cursor + 8);
+            const sliceApps = validation.selectedApps.slice(0, cursor);
+            const slicePatch = buildCampaignSelectionPatch({
+              campaign: { ...target, status: firstPatch.status || target.status },
+              selectedApps: sliceApps,
+              snapshots: validation.snapshots.slice(0, cursor),
+              startAtIso,
+              nowIso,
+            });
+            await promotionRepo.updateCampaignFields(target.id, slicePatch);
+          }
+        } else {
+          await promotionRepo.updateCampaignFields(target.id, fullPatch);
+        }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Failed to save selected apps.';
+        return { ok: false, error: msg };
+      }
+
+      const updated: PromotionCampaign = { ...target, ...fullPatch };
+      setCampaigns((prev) => prev.map((c) => (c.id === target.id ? updated : c)));
+      return { ok: true, campaign: updated };
+    },
+    [user, campaigns, apps, storeSettings.blockedDomains],
   );
 
   const submitPaymentProof = useCallback(
@@ -447,19 +607,24 @@ export function PromotionProvider({ children }: { children: ReactNode }) {
         return { ok: false, error: 'Selected payment method could not be loaded.' };
       }
 
-      // Build immutable historical snapshot from live gateway + campaign price
+      // Build immutable historical snapshot from live gateway + campaign price snapshot
       const snapshot = buildPaymentSnapshot(
         liveMethod,
-        campaign,
+        {
+          price: campaign.packagePriceSnapshot ?? campaign.price,
+          currency: campaign.currency,
+        },
         settings.defaultInstructions,
       );
 
       const now = new Date().toISOString();
+      const selectedCount = getCampaignSelectedAppIds(campaign).length;
       const payment: PromotionPayment = {
         id: `pay-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
         campaignId: campaign.id,
-        appId: campaign.appId,
+        appId: campaign.appId || 'pending-selection',
         appName: campaign.appName,
+        selectedAppCount: selectedCount,
         developerId: campaign.developerId,
         developerName: campaign.developerName,
         packageId: campaign.packageId,
@@ -482,6 +647,7 @@ export function PromotionProvider({ children }: { children: ReactNode }) {
       const campaignPatch: Partial<PromotionCampaign> = {
         status: 'payment_submitted',
         paymentStatus: 'pending_verification',
+        paymentRecordId: payment.id,
         updatedAt: now,
       };
 
@@ -519,6 +685,7 @@ export function PromotionProvider({ children }: { children: ReactNode }) {
                 ...c,
                 status: 'payment_submitted',
                 paymentStatus: 'pending_verification',
+                paymentRecordId: payment.id,
                 updatedAt: now,
               }
             : c,
@@ -580,7 +747,6 @@ export function PromotionProvider({ children }: { children: ReactNode }) {
         note: validation.cleanNote || '',
         status: 'pending_verification',
       };
-      // Keep existing immutable snapshot intact; update payment record & campaign workflow status
       await promotionRepo.updatePaymentFields(paymentId, paymentUpdate);
       await promotionRepo.updateCampaignFields(pay.campaignId, {
         status: 'payment_submitted',
@@ -674,6 +840,10 @@ export function PromotionProvider({ children }: { children: ReactNode }) {
       if (input.allowedPlacements.length === 0) {
         return { ok: false, error: 'Select at least one placement for this package.' };
       }
+      const maxApps = Math.round(Number(input.maxAppsPerCampaign) || 0);
+      if (maxApps < 1 || maxApps > 50) {
+        return { ok: false, error: 'Maximum apps per campaign must be between 1 and 50.' };
+      }
 
       const now = new Date().toISOString();
       const existing = input.id ? packages.find((p) => p.id === input.id) : undefined;
@@ -685,6 +855,7 @@ export function PromotionProvider({ children }: { children: ReactNode }) {
         currency: input.currency.trim() || settings.currency,
         durationDays: Math.max(1, Math.round(input.durationDays)),
         allowedPlacements: input.allowedPlacements,
+        maxAppsPerCampaign: maxApps,
         maxActiveCampaigns: Math.max(0, Math.round(input.maxActiveCampaigns)),
         maxImpressionsPerCampaign: Math.max(0, Math.round(input.maxImpressionsPerCampaign)),
         active: Boolean(input.active),
@@ -701,7 +872,7 @@ export function PromotionProvider({ children }: { children: ReactNode }) {
       await logAdminAudit(
         existing ? 'UPDATE_PROMO_PACKAGE' : 'CREATE_PROMO_PACKAGE',
         pkg.id,
-        `${existing ? 'Updated' : 'Created'} promotion package ${pkg.name} (${pkg.price} ${pkg.currency} / ${pkg.durationDays}d)`,
+        `${existing ? 'Updated' : 'Created'} promotion package ${pkg.name} (${pkg.price} ${pkg.currency} / ${pkg.durationDays}d / max ${pkg.maxAppsPerCampaign} apps)`,
       );
       return { ok: true };
     },
@@ -884,8 +1055,11 @@ export function PromotionProvider({ children }: { children: ReactNode }) {
       }
 
       const now = new Date().toISOString();
-      const linkedApp = apps.find((a) => a.id === campaign.appId);
-      const appIsPublished = linkedApp?.status === 'published';
+      const selectedIds = getCampaignSelectedAppIds(campaign);
+      const hasEligibleApps = selectedIds.some((id) => {
+        const app = apps.find((a) => a.id === id);
+        return Boolean(app && isAppEligibleForPromotion(app, campaign.developerId));
+      });
 
       await promotionRepo.updatePaymentFields(paymentId, {
         status: decision,
@@ -897,26 +1071,35 @@ export function PromotionProvider({ children }: { children: ReactNode }) {
 
       let nextCampaignStatus: PromotionCampaignStatus = campaign.status;
       let nextAdminApproved = campaign.adminApproved;
+      let nextCampaignApprovalStatus: 'pending' | 'approved' | 'rejected' =
+        campaign.campaignApprovalStatus || (campaign.adminApproved ? 'approved' : 'pending');
 
       if (decision === 'verified') {
-        // Payment verification updates campaign workflow, while still respecting approval and scheduling gates
-        if (!settings.requireManualApproval && appIsPublished) {
-          const started = new Date(campaign.startAt).getTime() <= Date.now();
-          const ended = new Date(campaign.endAt).getTime() <= Date.now();
-          nextCampaignStatus = ended ? 'completed' : started ? 'active' : 'approved';
+        const approvalSatisfied = !settings.requireManualApproval || campaign.adminApproved;
+        const started = new Date(campaign.startAt).getTime() <= Date.now();
+        const ended = new Date(campaign.endAt).getTime() <= Date.now();
+
+        if (approvalSatisfied) {
           nextAdminApproved = true;
-        } else if (campaign.adminApproved && appIsPublished) {
-          const started = new Date(campaign.startAt).getTime() <= Date.now();
-          const ended = new Date(campaign.endAt).getTime() <= Date.now();
-          nextCampaignStatus = ended ? 'completed' : started ? 'active' : 'approved';
+          nextCampaignApprovalStatus = 'approved';
+          if (ended) {
+            nextCampaignStatus = 'completed';
+          } else if (selectedIds.length === 0) {
+            // Package-first flow: Developer now opens App Selection step
+            nextCampaignStatus = 'awaiting_app_selection';
+          } else if (hasEligibleApps) {
+            nextCampaignStatus = started ? 'active' : 'approved';
+          } else {
+            nextCampaignStatus = 'awaiting_app_selection';
+          }
         } else {
           nextCampaignStatus = 'pending_approval';
-          if (!appIsPublished) nextAdminApproved = false;
+          nextCampaignApprovalStatus = 'pending';
         }
       } else if (decision === 'rejected') {
         nextCampaignStatus = 'rejected';
         nextAdminApproved = false;
-        // Release unique transaction claim so a rejected submission doesn't permanently block corrections
+        nextCampaignApprovalStatus = 'rejected';
         const methodKeyHint =
           paymentMethods.find((m) => m.id === payment.paymentMethodId)?.methodKey ||
           payment.paymentMethodId ||
@@ -934,8 +1117,10 @@ export function PromotionProvider({ children }: { children: ReactNode }) {
 
       await promotionRepo.updateCampaignFields(campaign.id, {
         paymentStatus: decision,
+        paymentRecordId: payment.id,
         status: nextCampaignStatus,
         adminApproved: nextAdminApproved,
+        campaignApprovalStatus: nextCampaignApprovalStatus,
         adminNote: noteClean || undefined,
         rejectionReason: decision === 'rejected' ? noteClean : campaign.rejectionReason,
         updatedAt: now,
@@ -961,8 +1146,10 @@ export function PromotionProvider({ children }: { children: ReactNode }) {
             ? {
                 ...c,
                 paymentStatus: decision,
+                paymentRecordId: payment.id,
                 status: nextCampaignStatus,
                 adminApproved: nextAdminApproved,
+                campaignApprovalStatus: nextCampaignApprovalStatus,
                 adminNote: noteClean || undefined,
                 rejectionReason: decision === 'rejected' ? noteClean : c.rejectionReason,
                 updatedAt: now,
@@ -974,7 +1161,7 @@ export function PromotionProvider({ children }: { children: ReactNode }) {
       await logAdminAudit(
         `PROMO_PAYMENT_${decision.toUpperCase()}`,
         paymentId,
-        `${decision} payment ${payment.transactionId} (${payment.amount} ${payment.currency}) for ${campaign.appName}`,
+        `${decision} payment ${payment.transactionId} (${payment.amount} ${payment.currency}) for ${campaign.packageName}`,
       );
       return { ok: true };
     },
@@ -990,48 +1177,67 @@ export function PromotionProvider({ children }: { children: ReactNode }) {
       if (user?.role !== 'admin') return { ok: false, error: 'Admin access required.' };
       const camp = campaigns.find((c) => c.id === campaignId);
       if (!camp) return { ok: false, error: 'Campaign not found.' };
-      const linkedApp = apps.find((a) => a.id === camp.appId);
+
+      const selectedIds = getCampaignSelectedAppIds(camp);
+      const hasEligibleApps = selectedIds.some((id) => {
+        const app = apps.find((a) => a.id === id);
+        return Boolean(app && isAppEligibleForPromotion(app, camp.developerId));
+      });
 
       const now = new Date().toISOString();
       const nowMs = Date.now();
       let nextStatus: PromotionCampaignStatus = camp.status;
       let nextAdminApproved = camp.adminApproved;
+      let nextApprovalStatus: 'pending' | 'approved' | 'rejected' =
+        camp.campaignApprovalStatus || (camp.adminApproved ? 'approved' : 'pending');
 
       if (action === 'approve') {
-        if (linkedApp?.status !== 'published') {
-          return {
-            ok: false,
-            error: 'Linked application must be published before its promotion campaign can go live.',
-          };
-        }
         if (camp.paymentStatus !== 'verified') {
           return {
             ok: false,
-            error: 'Cannot approve or activate a campaign before verifying its payment first.',
+            error: 'Cannot approve or unlock app selection before verifying payment first.',
           };
         }
         nextAdminApproved = true;
+        nextApprovalStatus = 'approved';
         const startMs = new Date(camp.startAt).getTime();
         const endMs = new Date(camp.endAt).getTime();
-        if (nowMs >= endMs) nextStatus = 'completed';
-        else if (nowMs >= startMs) nextStatus = 'active';
-        else nextStatus = 'approved';
+        if (nowMs >= endMs) {
+          nextStatus = 'completed';
+        } else if (selectedIds.length === 0) {
+          // Package-first flow: Developer can now select up to maxAppsPerCampaignSnapshot eligible apps
+          nextStatus = 'awaiting_app_selection';
+        } else if (!hasEligibleApps) {
+          return {
+            ok: false,
+            error: 'Selected application(s) are not currently published/eligible.',
+          };
+        } else if (nowMs >= startMs) {
+          nextStatus = 'active';
+        } else {
+          nextStatus = 'approved';
+        }
       } else if (action === 'reject') {
         nextStatus = 'rejected';
         nextAdminApproved = false;
+        nextApprovalStatus = 'rejected';
       } else if (action === 'pause') {
         nextStatus = 'paused';
       } else if (action === 'resume') {
-        if (linkedApp?.status !== 'published') {
-          return { ok: false, error: 'Cannot resume campaign while linked application is unpublished.' };
-        }
         if (camp.paymentStatus !== 'verified' || !camp.adminApproved) {
           return { ok: false, error: 'Campaign must have verified payment and admin approval.' };
         }
         const startMs = new Date(camp.startAt).getTime();
         const endMs = new Date(camp.endAt).getTime();
-        if (nowMs >= endMs) nextStatus = 'completed';
-        else nextStatus = nowMs >= startMs ? 'active' : 'approved';
+        if (nowMs >= endMs) {
+          nextStatus = 'completed';
+        } else if (selectedIds.length === 0) {
+          nextStatus = 'awaiting_app_selection';
+        } else if (!hasEligibleApps) {
+          return { ok: false, error: 'Cannot resume campaign while all selected apps are unpublished.' };
+        } else {
+          nextStatus = nowMs >= startMs ? 'active' : 'approved';
+        }
       } else if (action === 'cancel') {
         nextStatus = 'cancelled';
       } else if (action === 'complete') {
@@ -1041,6 +1247,7 @@ export function PromotionProvider({ children }: { children: ReactNode }) {
       const patch: Partial<PromotionCampaign> = {
         status: nextStatus,
         adminApproved: nextAdminApproved,
+        campaignApprovalStatus: nextApprovalStatus,
         adminNote: note?.trim() || camp.adminNote,
         rejectionReason: action === 'reject' ? note?.trim() || 'Rejected by admin' : camp.rejectionReason,
         updatedAt: now,
@@ -1051,7 +1258,45 @@ export function PromotionProvider({ children }: { children: ReactNode }) {
       await logAdminAudit(
         `PROMO_CAMPAIGN_${action.toUpperCase()}`,
         campaignId,
-        `${action} campaign for ${camp.appName} (${camp.placement}) -> ${nextStatus}`,
+        `${action} campaign ${camp.id} (${camp.packageName}, ${camp.placement}) -> ${nextStatus}`,
+      );
+      return { ok: true };
+    },
+    [apps, user, campaigns, logAdminAudit],
+  );
+
+  const removeAppFromCampaignAdmin = useCallback(
+    async (
+      campaignId: string,
+      appId: string,
+      note?: string,
+    ): Promise<{ ok: boolean; error?: string }> => {
+      if (user?.role !== 'admin') return { ok: false, error: 'Admin access required.' };
+      const camp = campaigns.find((c) => c.id === campaignId);
+      if (!camp) return { ok: false, error: 'Campaign not found.' };
+
+      const currentIds = getCampaignSelectedAppIds(camp);
+      if (!currentIds.includes(appId)) {
+        return { ok: false, error: 'Application is not currently selected in this campaign.' };
+      }
+
+      const nowIso = new Date().toISOString();
+      const patch = buildAdminRemoveAppPatch(camp, appId, apps, nowIso);
+      if (note?.trim()) {
+        patch.adminNote = note.trim();
+      }
+
+      await promotionRepo.updateCampaignFields(campaignId, patch);
+      setCampaigns((prev) => prev.map((c) => (c.id === campaignId ? { ...c, ...patch } : c)));
+
+      const removedAppName =
+        apps.find((a) => a.id === appId)?.name ||
+        camp.selectedAppsSnapshot?.find((s) => s.id === appId)?.name ||
+        appId;
+      await logAdminAudit(
+        'PROMO_CAMPAIGN_REMOVE_APP',
+        campaignId,
+        `Removed "${removedAppName}" (${appId}) from campaign ${campaignId}`,
       );
       return { ok: true };
     },
@@ -1089,10 +1334,13 @@ export function PromotionProvider({ children }: { children: ReactNode }) {
   }, [user?.role, loadPromotions, logAdminAudit]);
 
   const trackSponsoredImpression = useCallback(
-    (campaign: PromotionCampaign, placement: PromotionPlacementId) => {
+    (campaign: PromotionCampaign, placement: PromotionPlacementId, appId?: string) => {
       if (!loadUserPreferences().analyticsConsent) return;
       if (campaign.paymentStatus !== 'verified' || !campaign.adminApproved) return;
-      const dedupKey = `${campaign.id}:${placement}`;
+      const targetAppId = appId || campaign.appId;
+      if (!targetAppId || targetAppId === 'pending-selection') return;
+
+      const dedupKey = `${campaign.id}:${targetAppId}:${placement}`;
       if (sessionImpressionRef.current.has(dedupKey)) return;
 
       const sessKey = `maruf_promo_imp_${dedupKey}`;
@@ -1108,7 +1356,7 @@ export function PromotionProvider({ children }: { children: ReactNode }) {
       sessionImpressionRef.current.add(dedupKey);
 
       let isUnique = true;
-      const uniqKey = `maruf_promo_uimp_${campaign.id}`;
+      const uniqKey = `maruf_promo_uimp_${campaign.id}_${targetAppId}`;
       try {
         if (localStorage.getItem(uniqKey)) {
           isUnique = false;
@@ -1122,7 +1370,7 @@ export function PromotionProvider({ children }: { children: ReactNode }) {
       const event: PromotionEvent = {
         id: `evt-imp-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
         campaignId: campaign.id,
-        appId: campaign.appId,
+        appId: targetAppId,
         placement,
         eventType: 'impression',
         visitorHash: getOrCreateVisitorHash(),
@@ -1148,10 +1396,13 @@ export function PromotionProvider({ children }: { children: ReactNode }) {
   );
 
   const trackSponsoredClick = useCallback(
-    (campaign: PromotionCampaign, placement: PromotionPlacementId) => {
+    (campaign: PromotionCampaign, placement: PromotionPlacementId, appId?: string) => {
       if (!loadUserPreferences().analyticsConsent) return;
       if (campaign.paymentStatus !== 'verified' || !campaign.adminApproved) return;
-      const dedupKey = `${campaign.id}:${placement}`;
+      const targetAppId = appId || campaign.appId;
+      if (!targetAppId || targetAppId === 'pending-selection') return;
+
+      const dedupKey = `${campaign.id}:${targetAppId}:${placement}`;
       const nowMs = Date.now();
       const lastMs = recentClickRef.current.get(dedupKey) || 0;
       if (nowMs - lastMs < 60_000) return;
@@ -1170,7 +1421,7 @@ export function PromotionProvider({ children }: { children: ReactNode }) {
       recentClickRef.current.set(dedupKey, nowMs);
 
       let isUnique = true;
-      const uniqClkKey = `maruf_promo_uclk_${campaign.id}`;
+      const uniqClkKey = `maruf_promo_uclk_${campaign.id}_${targetAppId}`;
       try {
         if (localStorage.getItem(uniqClkKey)) {
           isUnique = false;
@@ -1184,7 +1435,7 @@ export function PromotionProvider({ children }: { children: ReactNode }) {
       const event: PromotionEvent = {
         id: `evt-clk-${nowMs}-${Math.random().toString(36).slice(2, 7)}`,
         campaignId: campaign.id,
-        appId: campaign.appId,
+        appId: targetAppId,
         placement,
         eventType: 'click',
         visitorHash: getOrCreateVisitorHash(),
@@ -1222,6 +1473,7 @@ export function PromotionProvider({ children }: { children: ReactNode }) {
       refreshPromotions: loadPromotions,
       createCampaign,
       submitDraftCampaign,
+      saveCampaignAppsAndSchedule,
       submitPaymentProof,
       resubmitPaymentInfo,
       toggleCampaignPauseDev,
@@ -1236,6 +1488,7 @@ export function PromotionProvider({ children }: { children: ReactNode }) {
       togglePaymentMethodAdmin,
       reviewPaymentAdmin,
       updateCampaignAdmin,
+      removeAppFromCampaignAdmin,
       reconcileSchedulesAdmin,
       seedStarterPromotionAdmin,
       trackSponsoredImpression,
@@ -1253,6 +1506,7 @@ export function PromotionProvider({ children }: { children: ReactNode }) {
       loadPromotions,
       createCampaign,
       submitDraftCampaign,
+      saveCampaignAppsAndSchedule,
       submitPaymentProof,
       resubmitPaymentInfo,
       toggleCampaignPauseDev,
@@ -1267,6 +1521,7 @@ export function PromotionProvider({ children }: { children: ReactNode }) {
       togglePaymentMethodAdmin,
       reviewPaymentAdmin,
       updateCampaignAdmin,
+      removeAppFromCampaignAdmin,
       reconcileSchedulesAdmin,
       seedStarterPromotionAdmin,
       trackSponsoredImpression,

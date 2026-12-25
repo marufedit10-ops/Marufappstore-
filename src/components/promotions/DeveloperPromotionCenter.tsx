@@ -36,7 +36,11 @@ import {
   dhakaLocalToUtcIso,
   formatDhakaDateTime,
   formatPaymentStatusCode,
+  getCampaignMaxAppsLimit,
+  getCampaignSelectedAppIds,
   getCampaignStatusMeta,
+  getEligibleAppsForDeveloper,
+  getPackageMaxApps,
   getPaymentStatusMeta,
   getPlacementLabel,
   resolvePaymentSnapshotDisplay,
@@ -72,6 +76,7 @@ export function DeveloperPromotionCenter({
     payments,
     createCampaign,
     submitDraftCampaign,
+    saveCampaignAppsAndSchedule,
     submitPaymentProof,
     resubmitPaymentInfo,
     toggleCampaignPauseDev,
@@ -79,10 +84,11 @@ export function DeveloperPromotionCenter({
   } = usePromotions();
   const { notify } = useToast();
 
-  const publishedApps = useMemo(
-    () => myApps.filter((a) => a.status === 'published'),
-    [myApps],
+  const eligibleApps = useMemo(
+    () => (user ? getEligibleAppsForDeveloper(myApps, user.uid) : []),
+    [myApps, user],
   );
+  const ineligibleCount = Math.max(0, myApps.length - eligibleApps.length);
 
   const myCampaigns = useMemo(() => {
     if (!user) return [];
@@ -122,16 +128,17 @@ export function DeveloperPromotionCenter({
   );
 
   // View toggle & create campaign state
-  const [subTab, setSubTab] = useState<'campaigns' | 'create' | 'payment' | 'payments'>(
+  const [subTab, setSubTab] = useState<'campaigns' | 'create' | 'payment' | 'select_apps' | 'payments'>(
     initialSubTab || 'campaigns',
   );
   const paymentSectionRef = useRef<HTMLDivElement | null>(null);
+  const appSelectSectionRef = useRef<HTMLDivElement | null>(null);
+  const createLockRef = useRef<boolean>(false);
 
   useEffect(() => {
     if (initialSubTab) setSubTab(initialSubTab);
   }, [initialSubTab]);
 
-  const [selectedAppId, setSelectedAppId] = useState<string>(publishedApps[0]?.id || '');
   const [selectedPackageId, setSelectedPackageId] = useState<string>(activePackages[0]?.id || '');
   const [selectedPlacement, setSelectedPlacement] = useState<PromotionPlacementId>('home_featured');
   const [startLocalDhaka, setStartLocalDhaka] = useState<string>(() =>
@@ -142,6 +149,18 @@ export function DeveloperPromotionCenter({
   const [bannerImageUrl, setBannerImageUrl] = useState('');
   const [creating, setCreating] = useState(false);
   const [createError, setCreateError] = useState<string | null>(null);
+
+  // App Selection step state (after payment verified & campaign approved)
+  const [selectCampaignId, setSelectCampaignId] = useState<string | null>(null);
+  const [selectedAppIdsDraft, setSelectedAppIdsDraft] = useState<string[]>([]);
+  const [selectStartLocalDhaka, setSelectStartLocalDhaka] = useState<string>(() =>
+    toDhakaDatetimeLocalValue(new Date().toISOString()),
+  );
+  const [selectBannerHeadline, setSelectBannerHeadline] = useState('');
+  const [selectBannerSubtitle, setSelectBannerSubtitle] = useState('');
+  const [selectBannerImageUrl, setSelectBannerImageUrl] = useState('');
+  const [selectError, setSelectError] = useState<string | null>(null);
+  const [savingApps, setSavingApps] = useState(false);
 
   // Unified payment submission step state
   const [payCampaign, setPayCampaign] = useState<PromotionCampaign | null>(null);
@@ -167,6 +186,12 @@ export function DeveloperPromotionCenter({
     }, 60);
   };
 
+  const scrollToAppSelectionSection = () => {
+    window.setTimeout(() => {
+      appSelectSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }, 60);
+  };
+
   const copyValue = async (id: string, value: string, label = 'Account number') => {
     try {
       await navigator.clipboard.writeText(value);
@@ -180,9 +205,6 @@ export function DeveloperPromotionCenter({
 
   const activePkg =
     activePackages.find((p) => p.id === selectedPackageId) || activePackages[0] || null;
-  const effectiveAppId =
-    publishedApps.find((a) => a.id === selectedAppId)?.id || publishedApps[0]?.id || '';
-  const effectiveApp = publishedApps.find((a) => a.id === effectiveAppId) || null;
 
   const validPlacementsForPkg = useMemo(() => {
     if (!activePkg) return [];
@@ -247,12 +269,75 @@ export function DeveloperPromotionCenter({
     scrollToPaymentSection();
   };
 
-  const handleCreateCampaign = async (submitNow: boolean) => {
-    setCreateError(null);
-    if (!effectiveApp) {
-      setCreateError('You need at least one published app to create a promotion campaign.');
+  const openAppSelectionStep = (campaign: PromotionCampaign) => {
+    setSelectCampaignId(campaign.id);
+    const eligibleSet = new Set(eligibleApps.map((a) => a.id));
+    const currentSelected = getCampaignSelectedAppIds(campaign).filter((id) => eligibleSet.has(id));
+    setSelectedAppIdsDraft(currentSelected);
+    setSelectStartLocalDhaka(toDhakaDatetimeLocalValue(campaign.startAt));
+    setSelectBannerHeadline(campaign.bannerHeadline || '');
+    setSelectBannerSubtitle(campaign.bannerSubtitle || '');
+    setSelectBannerImageUrl(campaign.bannerImageUrl || '');
+    setSelectError(null);
+    setSubTab('select_apps');
+    scrollToAppSelectionSection();
+  };
+
+  const handleToggleSelectApp = (appId: string, maxLimit: number) => {
+    setSelectError(null);
+    setSelectedAppIdsDraft((prev) => {
+      if (prev.includes(appId)) {
+        return prev.filter((id) => id !== appId);
+      }
+      if (prev.length >= maxLimit) {
+        setSelectError(
+          `Maximum package limit reached (${prev.length} / ${maxLimit}). Deselect an app first to pick another.`,
+        );
+        return prev;
+      }
+      return [...prev, appId];
+    });
+  };
+
+  const handleSaveSelectedApps = async (e: FormEvent) => {
+    e.preventDefault();
+    const target = myCampaigns.find((c) => c.id === selectCampaignId);
+    if (!target) return;
+
+    const utcStart = dhakaLocalToUtcIso(selectStartLocalDhaka);
+    if (!utcStart) {
+      setSelectError('Select a valid start date and time.');
       return;
     }
+
+    setSelectError(null);
+    setSavingApps(true);
+    try {
+      const res = await saveCampaignAppsAndSchedule({
+        campaignId: target.id,
+        selectedAppIds: selectedAppIdsDraft,
+        startAtIso: utcStart,
+        bannerHeadline: selectBannerHeadline,
+        bannerSubtitle: selectBannerSubtitle,
+        bannerImageUrl: selectBannerImageUrl,
+      });
+      if (!res.ok) {
+        setSelectError(res.error || 'Could not save selected apps.');
+        return;
+      }
+      notify(
+        `Saved ${selectedAppIdsDraft.length} sponsored app(s) for ${target.packageName}.`,
+        'success',
+      );
+      setSubTab('campaigns');
+    } finally {
+      setSavingApps(false);
+    }
+  };
+
+  const handleCreateCampaign = async (submitNow: boolean) => {
+    if (createLockRef.current) return;
+    setCreateError(null);
     if (!activePkg) {
       setCreateError('No active promotion package is currently available.');
       return;
@@ -263,10 +348,10 @@ export function DeveloperPromotionCenter({
       return;
     }
 
+    createLockRef.current = true;
     setCreating(true);
     try {
       const res = await createCampaign({
-        app: effectiveApp,
         pkg: activePkg,
         placement: effectivePlacement,
         startAtIso: utcStart,
@@ -286,15 +371,16 @@ export function DeveloperPromotionCenter({
 
       if (submitNow) {
         notify(
-          `Package selected for ${effectiveApp.name}. Choose a payment method below to complete submission.`,
+          `${activePkg.name} selected (up to ${getPackageMaxApps(activePkg)} app(s)). Choose a payment method below.`,
           'success',
         );
         openPaymentStep(res.campaign);
       } else {
-        notify(`Saved draft campaign for ${effectiveApp.name}.`, 'success');
+        notify(`Saved draft package campaign (${activePkg.name}).`, 'success');
         setSubTab('campaigns');
       }
     } finally {
+      createLockRef.current = false;
       setCreating(false);
     }
   };
@@ -463,25 +549,18 @@ export function DeveloperPromotionCenter({
         </div>
       </div>
 
-      {/* Sub-view 1: Create Campaign */}
+      {/* Sub-view 1: Purchase Promotion Package */}
       {subTab === 'create' && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
           <section className="lg:col-span-7 glass-panel rounded-3xl p-5 sm:p-6 space-y-5">
             <div>
-              <h3 className="text-lg font-semibold text-[#F7F7FA]">Configure New Promotion Campaign</h3>
+              <h3 className="text-lg font-semibold text-[#F7F7FA]">Purchase Promotion Package</h3>
               <p className="text-xs text-[#A8A8B3] mt-0.5">
-                Only published apps belonging to your developer account can be promoted. Schedule uses Asia/Dhaka (BDT).
+                Choose a Promotion Package first, complete manual payment &amp; Admin verification, then select eligible published apps up to your package limit. Schedule uses Asia/Dhaka (BDT).
               </p>
             </div>
 
-            {publishedApps.length === 0 ? (
-              <div className="glass-subtle rounded-2xl p-6 text-center space-y-2">
-                <p className="text-sm font-medium text-[#F7F7FA]">No published apps available</p>
-                <p className="text-xs text-[#A8A8B3]">
-                  Submit an app listing and wait for admin approval before creating a promotion campaign.
-                </p>
-              </div>
-            ) : activePackages.length === 0 ? (
+            {activePackages.length === 0 ? (
               <div className="glass-subtle rounded-2xl p-6 text-center space-y-2">
                 <p className="text-sm font-medium text-[#F7F7FA]">No promotion packages configured yet</p>
                 <p className="text-xs text-[#A8A8B3]">
@@ -490,29 +569,12 @@ export function DeveloperPromotionCenter({
               </div>
             ) : (
               <div className="space-y-4">
-                <div className="space-y-1.5">
-                  <label htmlFor="promo-app" className="block text-xs font-medium text-[#A8A8B3]">
-                    1. Select Published App *
-                  </label>
-                  <select
-                    id="promo-app"
-                    value={effectiveAppId}
-                    onChange={(e) => setSelectedAppId(e.target.value)}
-                    className="glass-input w-full rounded-xl px-3.5 py-2.5 text-sm"
-                  >
-                    {publishedApps.map((a) => (
-                      <option key={a.id} value={a.id} className="bg-[#121216]">
-                        {a.name} ({a.packageName})
-                      </option>
-                    ))}
-                  </select>
-                </div>
-
                 <div className="space-y-2">
-                  <p className="text-xs font-medium text-[#A8A8B3]">2. Choose Promotion Package *</p>
+                  <p className="text-xs font-medium text-[#A8A8B3]">1. Choose Promotion Package *</p>
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     {activePackages.map((pkg) => {
                       const selected = activePkg?.id === pkg.id;
+                      const maxApps = getPackageMaxApps(pkg);
                       return (
                         <button
                           key={pkg.id}
@@ -531,9 +593,10 @@ export function DeveloperPromotionCenter({
                             </span>
                           </div>
                           <p className="text-[11px] text-[#A8A8B3] line-clamp-2">{pkg.description}</p>
-                          <p className="text-[11px] text-[#74747F] tabular-nums">
-                            {pkg.durationDays} {pkg.durationDays === 1 ? 'day' : 'days'} ·{' '}
-                            {pkg.allowedPlacements.length} placement(s)
+                          <p className="text-[11px] text-[#F4CF6A]/90 font-medium tabular-nums">
+                            Up to {maxApps} {maxApps === 1 ? 'App' : 'Apps'} · {pkg.durationDays}{' '}
+                            {pkg.durationDays === 1 ? 'day' : 'days'} · {pkg.allowedPlacements.length}{' '}
+                            placement(s)
                           </p>
                         </button>
                       );
@@ -544,7 +607,7 @@ export function DeveloperPromotionCenter({
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   <div className="space-y-1.5">
                     <label htmlFor="promo-placement" className="block text-xs font-medium text-[#A8A8B3]">
-                      3. Select Placement *
+                      2. Select Placement *
                     </label>
                     <select
                       id="promo-placement"
@@ -562,7 +625,7 @@ export function DeveloperPromotionCenter({
 
                   <div className="space-y-1.5">
                     <label htmlFor="promo-start" className="block text-xs font-medium text-[#A8A8B3]">
-                      4. Schedule Start (Asia/Dhaka) *
+                      3. Preferred Schedule Start (Asia/Dhaka) *
                     </label>
                     <input
                       id="promo-start"
@@ -589,7 +652,7 @@ export function DeveloperPromotionCenter({
                         maxLength={100}
                         value={bannerHeadline}
                         onChange={(e) => setBannerHeadline(e.target.value)}
-                        placeholder={effectiveApp?.name || 'Promotional headline'}
+                        placeholder="Optional promotional headline"
                         className="glass-input w-full rounded-xl px-3 py-2 text-xs"
                       />
                     </div>
@@ -603,7 +666,7 @@ export function DeveloperPromotionCenter({
                         maxLength={220}
                         value={bannerSubtitle}
                         onChange={(e) => setBannerSubtitle(e.target.value)}
-                        placeholder={effectiveApp?.shortDescription || 'Short promotional subtitle'}
+                        placeholder="Optional promotional subtitle"
                         className="glass-input w-full rounded-xl px-3 py-2 text-xs"
                       />
                     </div>
@@ -620,6 +683,12 @@ export function DeveloperPromotionCenter({
                         className="glass-input w-full rounded-xl px-3 py-2 text-xs font-mono"
                       />
                     </div>
+                  </div>
+                )}
+
+                {eligibleApps.length === 0 && (
+                  <div className="glass-subtle rounded-2xl p-3.5 text-xs text-amber-300">
+                    Note: You currently have {eligibleApps.length} published &amp; active apps. You can purchase and verify a package now, and select eligible apps once Admin approves your app listing(s).
                   </div>
                 )}
 
@@ -656,16 +725,22 @@ export function DeveloperPromotionCenter({
           <aside className="lg:col-span-5 space-y-5">
             <div className="gold-rimmed-panel rounded-3xl p-5 space-y-4">
               <h3 className="text-sm font-semibold text-[#F4CF6A] uppercase tracking-wider">
-                Campaign Price & Schedule Summary
+                Package &amp; Schedule Summary
               </h3>
               <div className="space-y-2.5 text-xs">
                 <div className="flex justify-between gap-2">
-                  <span className="text-[#A8A8B3]">Selected App</span>
-                  <span className="font-semibold text-[#F7F7FA] truncate">{effectiveApp?.name || '—'}</span>
-                </div>
-                <div className="flex justify-between gap-2">
                   <span className="text-[#A8A8B3]">Package</span>
                   <span className="font-semibold text-[#F7F7FA]">{activePkg?.name || '—'}</span>
+                </div>
+                <div className="flex justify-between gap-2">
+                  <span className="text-[#A8A8B3]">Max Apps Allowed</span>
+                  <span className="font-semibold text-[#F4CF6A] tabular-nums">
+                    {activePkg ? `${getPackageMaxApps(activePkg)} App(s)` : '—'}
+                  </span>
+                </div>
+                <div className="flex justify-between gap-2">
+                  <span className="text-[#A8A8B3]">App Selection Step</span>
+                  <span className="text-[#A8A8B3] text-right">Unlocks after payment &amp; approval</span>
                 </div>
                 <div className="flex justify-between gap-2">
                   <span className="text-[#A8A8B3]">Placement</span>
@@ -783,6 +858,12 @@ export function DeveloperPromotionCenter({
                   const statusMeta = getCampaignStatusMeta(camp.status);
                   const payMeta = getPaymentStatusMeta(camp.paymentStatus);
                   const ctr = computeCtr(camp.impressions, camp.clicks);
+                  const selectedIds = getCampaignSelectedAppIds(camp);
+                  const maxAllowed = getCampaignMaxAppsLimit(camp);
+                  const canSelectApps =
+                    camp.paymentStatus === 'verified' &&
+                    camp.adminApproved &&
+                    !['rejected', 'cancelled', 'completed'].includes(camp.status);
                   const linkedInfoPayment = myPayments.find(
                     (p) => p.campaignId === camp.id && p.status === 'needs_info',
                   );
@@ -799,12 +880,21 @@ export function DeveloperPromotionCenter({
                             goldAccent
                           />
                           <div className="min-w-0">
-                            <Link
-                              to={`/apps/${camp.appSlug}`}
-                              className="font-semibold text-[#F7F7FA] hover:text-[#F4CF6A] block truncate"
-                            >
-                              {camp.appName}
-                            </Link>
+                            {camp.appSlug && camp.appSlug !== 'package-campaign' ? (
+                              <Link
+                                to={`/apps/${camp.appSlug}`}
+                                className="font-semibold text-[#F7F7FA] hover:text-[#F4CF6A] block truncate"
+                              >
+                                {camp.appName}
+                              </Link>
+                            ) : (
+                              <span className="font-semibold text-[#F7F7FA] block truncate">
+                                {camp.packageName}
+                              </span>
+                            )}
+                            <span className="text-[11px] font-medium text-[#F4CF6A] tabular-nums block">
+                              Selected Apps: {selectedIds.length} / {maxAllowed}
+                            </span>
                             <span className="font-mono text-[10px] text-[#74747F] block truncate">
                               {camp.id}
                             </span>
@@ -816,7 +906,7 @@ export function DeveloperPromotionCenter({
                         <p className="font-medium text-[#F7F7FA]">{camp.packageName}</p>
                         <p className="text-[11px] text-[#A8A8B3]">{getPlacementLabel(camp.placement)}</p>
                         <p className="text-[11px] font-semibold text-[#F4CF6A] tabular-nums">
-                          {camp.price} {camp.currency} · {camp.durationDays}d
+                          {camp.packagePriceSnapshot ?? camp.price} {camp.currency} · {camp.durationDays}d · Max {maxAllowed} app(s)
                         </p>
                       </td>
 
@@ -851,7 +941,7 @@ export function DeveloperPromotionCenter({
                       </td>
 
                       <td className="py-3.5 px-5 text-right whitespace-nowrap">
-                        <div className="inline-flex items-center gap-2">
+                        <div className="inline-flex flex-wrap items-center justify-end gap-2">
                           {camp.status === 'draft' && (
                             <button
                               type="button"
@@ -875,6 +965,25 @@ export function DeveloperPromotionCenter({
                             >
                               <Receipt className="w-3 h-3" />
                               <span>{linkedInfoPayment ? 'Update Payment Info' : 'Pay Now'}</span>
+                            </button>
+                          )}
+
+                          {canSelectApps && (
+                            <button
+                              type="button"
+                              onClick={() => openAppSelectionStep(camp)}
+                              className={`px-3 py-1.5 rounded-lg text-[11px] font-semibold inline-flex items-center gap-1 ${
+                                selectedIds.length === 0
+                                  ? 'gold-button'
+                                  : 'gold-outline-button'
+                              }`}
+                            >
+                              <CheckCircle2 className="w-3 h-3" />
+                              <span>
+                                {selectedIds.length === 0
+                                  ? `Select Apps (0 / ${maxAllowed})`
+                                  : `Manage Apps (${selectedIds.length} / ${maxAllowed})`}
+                              </span>
                             </button>
                           )}
 
@@ -1255,8 +1364,10 @@ export function DeveloperPromotionCenter({
                     </span>
                   </div>
                   <div className="flex justify-between gap-2">
-                    <span className="text-[#A8A8B3]">App</span>
-                    <span className="text-[#F7F7FA]">{payCampaign.appName}</span>
+                    <span className="text-[#A8A8B3]">Max Apps Allowed</span>
+                    <span className="font-semibold text-[#F4CF6A] tabular-nums">
+                      {getCampaignMaxAppsLimit(payCampaign)} App(s)
+                    </span>
                   </div>
                   <div className="flex justify-between gap-2">
                     <span className="text-[#A8A8B3]">Selected Method</span>
@@ -1407,6 +1518,248 @@ export function DeveloperPromotionCenter({
           )}
         </div>
       )}
+
+      {/* Sub-view 3b: Post-Verification App Selection & Scheduling */}
+      {subTab === 'select_apps' && (() => {
+        const selectTarget = myCampaigns.find((c) => c.id === selectCampaignId) || null;
+        const maxLimit = selectTarget ? getCampaignMaxAppsLimit(selectTarget) : 1;
+        const unlocked =
+          Boolean(selectTarget) &&
+          selectTarget!.paymentStatus === 'verified' &&
+          selectTarget!.adminApproved &&
+          !['rejected', 'cancelled', 'completed'].includes(selectTarget!.status);
+        const startIsoPreview =
+          dhakaLocalToUtcIso(selectStartLocalDhaka) || selectTarget?.startAt || new Date().toISOString();
+        const endIsoPreview = selectTarget
+          ? computeEndDateIso(startIsoPreview, selectTarget.durationDays)
+          : startIsoPreview;
+        const limitReached = selectedAppIdsDraft.length >= maxLimit;
+
+        return (
+          <div ref={appSelectSectionRef} className="space-y-5 scroll-mt-24">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <button
+                type="button"
+                onClick={() => setSubTab('campaigns')}
+                className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#A8A8B3] hover:text-[#F7F7FA]"
+              >
+                <ArrowLeft className="w-3.5 h-3.5" />
+                <span>Back to My Campaigns</span>
+              </button>
+              <div className="px-3 py-1 rounded-full bg-[#D9A438]/18 border border-[#F4CF6A]/45 text-xs font-semibold text-[#F4CF6A] tabular-nums">
+                Selected Apps: {selectedAppIdsDraft.length} / {maxLimit}
+              </div>
+            </div>
+
+            {!selectTarget || !unlocked ? (
+              <div className="glass-panel rounded-3xl p-8 text-center space-y-3">
+                <ShieldCheck className="w-8 h-8 text-[#F4CF6A] mx-auto" />
+                <p className="text-sm font-semibold text-[#F7F7FA]">
+                  App Selection Locked
+                </p>
+                <p className="text-xs text-[#A8A8B3] max-w-md mx-auto">
+                  Payment must be verified and Campaign Approval must be granted by an administrator before you can select apps for Sponsored placement.
+                </p>
+              </div>
+            ) : (
+              <form onSubmit={handleSaveSelectedApps} className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+                <section className="lg:col-span-7 glass-panel rounded-3xl p-5 sm:p-6 space-y-4">
+                  <div className="flex flex-wrap items-start justify-between gap-3">
+                    <div className="space-y-1">
+                      <p className="text-[11px] font-semibold uppercase tracking-wider text-[#F4CF6A]">
+                        Select Eligible Apps
+                      </p>
+                      <h3 className="text-lg font-semibold text-[#F7F7FA]">
+                        {selectTarget.packageName} · Up to {maxLimit} {maxLimit === 1 ? 'App' : 'Apps'}
+                      </h3>
+                      <p className="text-xs text-[#A8A8B3]">
+                        Only your Admin-approved, publicly published apps appear below. Non-selected apps remain untouched.
+                      </p>
+                    </div>
+                    <div className="px-3 py-1.5 rounded-xl gold-rimmed-panel text-xs font-bold text-[#F4CF6A] tabular-nums shrink-0">
+                      Selected Apps: {selectedAppIdsDraft.length} / {maxLimit}
+                    </div>
+                  </div>
+
+                  {limitReached && (
+                    <div className="rounded-2xl border border-[#F4CF6A]/45 bg-[#D9A438]/12 px-4 py-2.5 text-xs text-[#F4CF6A]">
+                      Maximum package limit reached ({selectedAppIdsDraft.length} / {maxLimit}). Uncheck an existing app if you want to choose another.
+                    </div>
+                  )}
+
+                  {eligibleApps.length === 0 ? (
+                    <div className="glass-subtle rounded-2xl p-6 text-center space-y-2">
+                      <p className="text-sm font-medium text-[#F7F7FA]">
+                        No eligible published apps found on your account
+                      </p>
+                      <p className="text-xs text-[#A8A8B3]">
+                        Pending, rejected, suspended, or hidden apps cannot receive Sponsored placements. Submit an app for review and wait for approval first.
+                      </p>
+                    </div>
+                  ) : (
+                    <div className="space-y-2.5">
+                      {eligibleApps.map((app) => {
+                        const checked = selectedAppIdsDraft.includes(app.id);
+                        const disabled = !checked && limitReached;
+                        return (
+                          <label
+                            key={app.id}
+                            className={`flex items-center justify-between gap-3 rounded-2xl p-3.5 border transition-all ${
+                              checked
+                                ? 'gold-rimmed-panel cursor-pointer'
+                                : disabled
+                                  ? 'glass-subtle opacity-50 cursor-not-allowed'
+                                  : 'glass-subtle hover:border-white/25 cursor-pointer'
+                            }`}
+                          >
+                            <div className="flex items-center gap-3 min-w-0">
+                              <AppIconTile
+                                glyph={app.iconGlyph}
+                                iconUrl={app.iconUrl}
+                                name={app.name}
+                                size="sm"
+                                goldAccent={checked}
+                              />
+                              <div className="min-w-0">
+                                <p className="text-sm font-semibold text-[#F7F7FA] truncate">
+                                  {app.name}
+                                </p>
+                                <p className="text-[11px] text-[#A8A8B3] truncate font-mono">
+                                  v{app.currentVersion.versionName} · {app.packageName}
+                                </p>
+                                <span className="inline-block mt-1 px-2 py-0.5 rounded bg-emerald-500/15 border border-emerald-400/35 text-[10px] font-semibold text-emerald-300">
+                                  Approved · Published
+                                </span>
+                              </div>
+                            </div>
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              disabled={disabled}
+                              onChange={() => handleToggleSelectApp(app.id, maxLimit)}
+                              aria-label={`Select ${app.name} for promotion`}
+                              className="w-4.5 h-4.5 accent-[#D9A438] shrink-0"
+                            />
+                          </label>
+                        );
+                      })}
+                    </div>
+                  )}
+
+                  {ineligibleCount > 0 && (
+                    <p className="text-[11px] text-[#74747F]">
+                      {ineligibleCount} additional listing(s) on your account are excluded because they are pending review, rejected, suspended, or hidden.
+                    </p>
+                  )}
+                </section>
+
+                <aside className="lg:col-span-5 glass-panel rounded-3xl p-5 sm:p-6 space-y-4">
+                  <div className="space-y-1">
+                    <p className="text-[11px] font-semibold uppercase tracking-wider text-[#F4CF6A]">
+                      Campaign Scheduling &amp; Activation
+                    </p>
+                    <h4 className="text-base font-semibold text-[#F7F7FA]">Confirm Dates &amp; Save</h4>
+                  </div>
+
+                  <div className="gold-rimmed-panel rounded-2xl p-4 space-y-2 text-xs">
+                    <div className="flex justify-between gap-2">
+                      <span className="text-[#A8A8B3]">Campaign ID</span>
+                      <span className="font-mono text-[#F7F7FA] break-all text-right">{selectTarget.id}</span>
+                    </div>
+                    <div className="flex justify-between gap-2">
+                      <span className="text-[#A8A8B3]">Placement</span>
+                      <span className="text-[#F7F7FA]">{getPlacementLabel(selectTarget.placement)}</span>
+                    </div>
+                    <div className="flex justify-between gap-2">
+                      <span className="text-[#A8A8B3]">Selected Apps</span>
+                      <span className="font-semibold text-[#F4CF6A] tabular-nums">
+                        {selectedAppIdsDraft.length} / {maxLimit}
+                      </span>
+                    </div>
+                    <div className="flex justify-between gap-2">
+                      <span className="text-[#A8A8B3]">Ends (Asia/Dhaka)</span>
+                      <span className="text-[#F7F7FA] tabular-nums">{formatDhakaDateTime(endIsoPreview)}</span>
+                    </div>
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <label htmlFor="select-start" className="block text-xs font-medium text-[#A8A8B3]">
+                      Schedule Start (Asia/Dhaka) *
+                    </label>
+                    <input
+                      id="select-start"
+                      type="datetime-local"
+                      value={selectStartLocalDhaka}
+                      onChange={(e) => setSelectStartLocalDhaka(e.target.value)}
+                      className="glass-input w-full rounded-xl px-3.5 py-2.5 text-sm font-mono"
+                    />
+                  </div>
+
+                  {(selectTarget.placement === 'home_banner' || selectTarget.placement === 'spotlight') && (
+                    <div className="glass-subtle rounded-2xl p-3.5 space-y-2.5 text-xs">
+                      <p className="font-semibold text-[#F4CF6A]">Banner / Spotlight Copy</p>
+                      <input
+                        type="text"
+                        maxLength={100}
+                        value={selectBannerHeadline}
+                        onChange={(e) => setSelectBannerHeadline(e.target.value)}
+                        placeholder="Optional headline"
+                        className="glass-input w-full rounded-xl px-3 py-2 text-xs"
+                      />
+                      <input
+                        type="text"
+                        maxLength={220}
+                        value={selectBannerSubtitle}
+                        onChange={(e) => setSelectBannerSubtitle(e.target.value)}
+                        placeholder="Optional subtitle"
+                        className="glass-input w-full rounded-xl px-3 py-2 text-xs"
+                      />
+                      <input
+                        type="url"
+                        value={selectBannerImageUrl}
+                        onChange={(e) => setSelectBannerImageUrl(e.target.value)}
+                        placeholder="https://cdn.example.com/banner.jpg"
+                        className="glass-input w-full rounded-xl px-3 py-2 text-xs font-mono"
+                      />
+                    </div>
+                  )}
+
+                  {selectError && (
+                    <p
+                      role="alert"
+                      className="rounded-xl border border-rose-400/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-300"
+                    >
+                      {selectError}
+                    </p>
+                  )}
+
+                  <div className="flex flex-wrap justify-end gap-2.5 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => setSubTab('campaigns')}
+                      className="px-4 py-2.5 rounded-xl border border-white/15 text-xs text-[#A8A8B3] hover:text-[#F7F7FA]"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="submit"
+                      disabled={savingApps || selectedAppIdsDraft.length === 0}
+                      className="gold-button px-5 py-2.5 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 disabled:opacity-50"
+                    >
+                      <CheckCircle2 className="w-3.5 h-3.5" />
+                      <span>
+                        {savingApps
+                          ? 'Saving Selection...'
+                          : `Confirm ${selectedAppIdsDraft.length} App(s) & Schedule`}
+                      </span>
+                    </button>
+                  </div>
+                </aside>
+              </form>
+            )}
+          </div>
+        );
+      })()}
 
       {/* Sub-view 4: Payment History (reads immutable historical snapshots) */}
       {subTab === 'payments' && (

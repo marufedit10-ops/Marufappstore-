@@ -75,6 +75,30 @@ service cloud.firestore {
       );
     }
 
+    function isEligibleSelectedApp(appId, devUid) {
+      return isValidId(appId)
+        && appId != 'pending-selection'
+        && exists(/databases/$(database)/documents/apps/$(appId))
+        && get(/databases/$(database)/documents/apps/$(appId)).data.developerId == devUid
+        && get(/databases/$(database)/documents/apps/$(appId)).data.status == 'published'
+        && (!('visible' in get(/databases/$(database)/documents/apps/$(appId)).data)
+            || get(/databases/$(database)/documents/apps/$(appId)).data.visible != false);
+    }
+
+    function areAllAppsInWindowEligible(ids, devUid) {
+      return ids is list
+        && ids.size() >= 1
+        && ids.size() <= 8
+        && isEligibleSelectedApp(ids[0], devUid)
+        && (ids.size() < 2 || isEligibleSelectedApp(ids[1], devUid))
+        && (ids.size() < 3 || isEligibleSelectedApp(ids[2], devUid))
+        && (ids.size() < 4 || isEligibleSelectedApp(ids[3], devUid))
+        && (ids.size() < 5 || isEligibleSelectedApp(ids[4], devUid))
+        && (ids.size() < 6 || isEligibleSelectedApp(ids[5], devUid))
+        && (ids.size() < 7 || isEligibleSelectedApp(ids[6], devUid))
+        && (ids.size() < 8 || isEligibleSelectedApp(ids[7], devUid));
+    }
+
     // --- Validation Blueprints ---
     function isValidUserDeveloperProfile(dp) {
       return dp is map
@@ -476,6 +500,7 @@ service cloud.firestore {
         && isBoundedString(data.currency, 3, 10)
         && data.durationDays is int && data.durationDays >= 1 && data.durationDays <= 365
         && data.allowedPlacements is list && data.allowedPlacements.size() >= 1 && data.allowedPlacements.size() <= 6
+        && data.maxAppsPerCampaign is int && data.maxAppsPerCampaign >= 1 && data.maxAppsPerCampaign <= 50
         && data.maxActiveCampaigns is int && data.maxActiveCampaigns >= 0 && data.maxActiveCampaigns <= 1000
         && data.maxImpressionsPerCampaign is int && data.maxImpressionsPerCampaign >= 0 && data.maxImpressionsPerCampaign <= 100000000
         && data.active is bool
@@ -484,13 +509,13 @@ service cloud.firestore {
         && isBoundedString(data.updatedAt, 1, 64)
         && data.keys().hasAll([
           'id', 'name', 'description', 'price', 'currency', 'durationDays',
-          'allowedPlacements', 'maxActiveCampaigns', 'maxImpressionsPerCampaign',
-          'active', 'sortOrder', 'createdAt', 'updatedAt'
+          'allowedPlacements', 'maxAppsPerCampaign', 'maxActiveCampaigns',
+          'maxImpressionsPerCampaign', 'active', 'sortOrder', 'createdAt', 'updatedAt'
         ])
         && data.keys().hasOnly([
           'id', 'name', 'description', 'price', 'currency', 'durationDays',
-          'allowedPlacements', 'maxActiveCampaigns', 'maxImpressionsPerCampaign',
-          'active', 'sortOrder', 'createdAt', 'updatedAt'
+          'allowedPlacements', 'maxAppsPerCampaign', 'maxActiveCampaigns',
+          'maxImpressionsPerCampaign', 'active', 'sortOrder', 'createdAt', 'updatedAt'
         ]);
     }
 
@@ -529,7 +554,7 @@ service cloud.firestore {
       return data.id == campId
         && isValidId(data.appId)
         && isBoundedString(data.appSlug, 1, 80)
-        && isBoundedString(data.appName, 1, 80)
+        && isBoundedString(data.appName, 1, 100)
         && isBoundedString(data.appIconGlyph, 1, 40)
         && isBoundedString(data.categorySlug, 2, 40)
         && isBoundedString(data.developerId, 1, 128)
@@ -538,17 +563,40 @@ service cloud.firestore {
         && isBoundedString(data.packageName, 1, 80)
         && isValidPlacementId(data.placement)
         && data.price is number && data.price >= 0 && data.price <= 10000000
+        && (!('packagePriceSnapshot' in data) || (data.packagePriceSnapshot is number && data.packagePriceSnapshot >= 0 && data.packagePriceSnapshot <= 10000000))
         && isBoundedString(data.currency, 3, 10)
         && data.durationDays is int && data.durationDays >= 1 && data.durationDays <= 365
+        && (!('maxAppsPerCampaignSnapshot' in data) || (data.maxAppsPerCampaignSnapshot is int && data.maxAppsPerCampaignSnapshot >= 1 && data.maxAppsPerCampaignSnapshot <= 50))
+        && (!('selectedAppIds' in data) || (
+          data.selectedAppIds is list
+          && data.selectedAppIds.size() <= 50
+          && data.selectedAppIds.toSet().size() == data.selectedAppIds.size()
+          && (data.selectedAppIds.size() == 0 || (
+            isValidId(data.selectedAppIds[0])
+            && isValidId(data.selectedAppIds[data.selectedAppIds.size() - 1])
+          ))
+        ))
+        && (!('selectedAppCount' in data) || (data.selectedAppCount is int && data.selectedAppCount >= 0 && data.selectedAppCount <= 50))
+        && (!('selectedAppsSnapshot' in data) || (
+          data.selectedAppsSnapshot is list
+          && data.selectedAppsSnapshot.size() <= 50
+          && (data.selectedAppsSnapshot.size() == 0 || (
+            data.selectedAppsSnapshot[0] is map
+            && isValidId(data.selectedAppsSnapshot[0].id)
+            && isBoundedString(data.selectedAppsSnapshot[0].name, 1, 100)
+          ))
+        ))
+        && (!('paymentRecordId' in data) || isValidId(data.paymentRecordId))
         && isBoundedString(data.startAt, 1, 64)
         && isBoundedString(data.endAt, 1, 64)
         && data.status in [
           'draft', 'pending_payment', 'payment_submitted', 'payment_verified',
-          'pending_approval', 'approved', 'active', 'paused',
+          'pending_approval', 'awaiting_app_selection', 'approved', 'active', 'paused',
           'rejected', 'completed', 'cancelled'
         ]
         && data.paymentStatus in ['unpaid', 'pending', 'pending_verification', 'submitted', 'verified', 'rejected', 'refund_pending', 'refunded', 'needs_info']
         && data.adminApproved is bool
+        && (!('campaignApprovalStatus' in data) || data.campaignApprovalStatus in ['pending', 'approved', 'rejected'])
         && data.impressions is int && data.impressions >= 0
         && data.uniqueImpressions is int && data.uniqueImpressions >= 0
         && data.clicks is int && data.clicks >= 0
@@ -572,11 +620,13 @@ service cloud.firestore {
         && data.keys().hasOnly([
           'id', 'appId', 'appSlug', 'appName', 'appIconUrl', 'appIconGlyph',
           'appHeroImage', 'categorySlug', 'developerId', 'developerName',
-          'packageId', 'packageName', 'placement', 'price', 'currency',
-          'durationDays', 'bannerHeadline', 'bannerSubtitle', 'bannerImageUrl',
+          'packageId', 'packageName', 'placement', 'price', 'packagePriceSnapshot',
+          'currency', 'durationDays', 'maxAppsPerCampaignSnapshot', 'selectedAppIds',
+          'selectedAppCount', 'selectedAppsSnapshot', 'paymentRecordId',
+          'bannerHeadline', 'bannerSubtitle', 'bannerImageUrl',
           'startAt', 'endAt', 'status', 'paymentStatus', 'adminApproved',
-          'rejectionReason', 'adminNote', 'impressions', 'uniqueImpressions',
-          'clicks', 'uniqueClicks', 'createdAt', 'updatedAt'
+          'campaignApprovalStatus', 'rejectionReason', 'adminNote', 'impressions',
+          'uniqueImpressions', 'clicks', 'uniqueClicks', 'createdAt', 'updatedAt'
         ]);
     }
 
@@ -584,7 +634,8 @@ service cloud.firestore {
       return data.id == payId
         && isValidId(data.campaignId)
         && isValidId(data.appId)
-        && isBoundedString(data.appName, 1, 80)
+        && isBoundedString(data.appName, 1, 100)
+        && (!('selectedAppCount' in data) || (data.selectedAppCount is int && data.selectedAppCount >= 0 && data.selectedAppCount <= 50))
         && isBoundedString(data.developerId, 1, 128)
         && isBoundedString(data.developerName, 1, 100)
         && isValidId(data.packageId)
@@ -616,8 +667,8 @@ service cloud.firestore {
           'currency', 'status', 'submittedAt'
         ])
         && data.keys().hasOnly([
-          'id', 'campaignId', 'appId', 'appName', 'developerId', 'developerName',
-          'packageId', 'packageName', 'paymentMethodId', 'paymentMethod',
+          'id', 'campaignId', 'appId', 'appName', 'selectedAppCount', 'developerId',
+          'developerName', 'packageId', 'packageName', 'paymentMethodId', 'paymentMethod',
           'paymentMethodName', 'paymentMethodLogoUrl', 'paymentAccountNumber',
           'paymentAccountType', 'paymentSupportedAction', 'paymentInstructionsSnapshot',
           'submittedAmount', 'transactionId', 'paymentReference',
@@ -1043,7 +1094,7 @@ service cloud.firestore {
       allow delete: if false;
     }
 
-    // 4. Promotion campaigns (strict anti-spoof pricing, approval, and status transitions)
+    // 4. Promotion campaigns (package-first multi-app limits, anti-spoof pricing, approval, and status transitions)
     match /promotion_campaigns/{campaignId} {
       allow get: if isValidId(campaignId) && (
         existing().status in ['active', 'approved']
@@ -1063,17 +1114,28 @@ service cloud.firestore {
             && incoming().status in ['draft', 'pending_payment']
             && incoming().paymentStatus in ['unpaid', 'pending']
             && incoming().adminApproved == false
+            && (!('campaignApprovalStatus' in incoming()) || incoming().campaignApprovalStatus == 'pending')
+            && !('paymentRecordId' in incoming())
             && incoming().impressions == 0
             && incoming().uniqueImpressions == 0
             && incoming().clicks == 0
             && incoming().uniqueClicks == 0
-            && exists(/databases/$(database)/documents/apps/$(incoming().appId))
-            && get(/databases/$(database)/documents/apps/$(incoming().appId)).data.developerId == request.auth.uid
-            && get(/databases/$(database)/documents/apps/$(incoming().appId)).data.status == 'published'
             && exists(/databases/$(database)/documents/promotion_packages/$(incoming().packageId))
             && get(/databases/$(database)/documents/promotion_packages/$(incoming().packageId)).data.active == true
             && incoming().price == get(/databases/$(database)/documents/promotion_packages/$(incoming().packageId)).data.price
+            && (!('packagePriceSnapshot' in incoming()) || incoming().packagePriceSnapshot == get(/databases/$(database)/documents/promotion_packages/$(incoming().packageId)).data.price)
             && incoming().durationDays == get(/databases/$(database)/documents/promotion_packages/$(incoming().packageId)).data.durationDays
+            && (!('maxAppsPerCampaignSnapshot' in incoming()) || incoming().maxAppsPerCampaignSnapshot == get(/databases/$(database)/documents/promotion_packages/$(incoming().packageId)).data.maxAppsPerCampaign)
+            && (
+              (
+                incoming().appId == 'pending-selection'
+                && (!('selectedAppIds' in incoming()) || incoming().selectedAppIds.size() == 0)
+                && (!('selectedAppCount' in incoming()) || incoming().selectedAppCount == 0)
+              ) || (
+                isEligibleSelectedApp(incoming().appId, request.auth.uid)
+                && (!('selectedAppIds' in incoming()) || incoming().selectedAppIds.size() <= 1)
+              )
+            )
           )
         );
 
@@ -1081,13 +1143,15 @@ service cloud.firestore {
         && isValidPromoCampaign(incoming(), campaignId)
         && incoming().id == existing().id
         && incoming().developerId == existing().developerId
-        && incoming().appId == existing().appId
         && incoming().createdAt == existing().createdAt
         && (
           isAdmin() || (
             isActiveDeveloper()
             && existing().developerId == request.auth.uid
             && incoming().price == existing().price
+            && (!('packagePriceSnapshot' in existing()) || incoming().packagePriceSnapshot == existing().packagePriceSnapshot)
+            && (!('maxAppsPerCampaignSnapshot' in existing()) || incoming().maxAppsPerCampaignSnapshot == existing().maxAppsPerCampaignSnapshot)
+            && (!('campaignApprovalStatus' in existing()) || incoming().campaignApprovalStatus == existing().campaignApprovalStatus)
             && incoming().currency == existing().currency
             && incoming().durationDays == existing().durationDays
             && incoming().packageId == existing().packageId
@@ -1099,19 +1163,55 @@ service cloud.firestore {
             && incoming().uniqueClicks == existing().uniqueClicks
             && (
               (existing().status == 'draft'
+                && incoming().appId == existing().appId
                 && incoming().status in ['draft', 'pending_payment']
                 && incoming().paymentStatus in ['unpaid', 'pending']
                 && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'paymentStatus', 'bannerHeadline', 'bannerSubtitle', 'bannerImageUrl', 'startAt', 'endAt', 'updatedAt']))
               || (existing().status in ['pending_payment', 'payment_submitted']
+                && incoming().appId == existing().appId
                 && incoming().status == 'payment_submitted'
                 && incoming().paymentStatus in ['pending_verification', 'submitted']
-                && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'paymentStatus', 'updatedAt']))
-              || (existing().status in ['draft', 'pending_payment', 'payment_submitted', 'payment_verified', 'pending_approval', 'approved', 'active', 'paused']
+                && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'paymentStatus', 'paymentRecordId', 'updatedAt']))
+              || (existing().paymentStatus == 'verified'
+                && existing().adminApproved == true
+                && existing().status in ['awaiting_app_selection', 'approved', 'active', 'paused']
+                && incoming().paymentStatus == existing().paymentStatus
+                && (existing().status == 'paused' ? incoming().status == 'paused' : incoming().status in ['approved', 'active'])
+                && incoming().selectedAppIds is list
+                && incoming().selectedAppIds.size() >= 1
+                && incoming().selectedAppIds.size() <= (('maxAppsPerCampaignSnapshot' in existing()) ? existing().maxAppsPerCampaignSnapshot : 1)
+                && incoming().selectedAppCount == incoming().selectedAppIds.size()
+                && incoming().appId == incoming().selectedAppIds[0]
+                && incoming().diff(existing()).affectedKeys().hasOnly([
+                  'appId', 'appSlug', 'appName', 'appIconUrl', 'appIconGlyph',
+                  'appHeroImage', 'categorySlug', 'selectedAppIds', 'selectedAppCount',
+                  'selectedAppsSnapshot', 'bannerHeadline', 'bannerSubtitle',
+                  'bannerImageUrl', 'startAt', 'endAt', 'status', 'updatedAt'
+                ])
+                && (
+                  (incoming().selectedAppIds.size() <= 8
+                    && areAllAppsInWindowEligible(incoming().selectedAppIds, request.auth.uid))
+                  || (
+                    incoming().selectedAppIds.size() > 8
+                    && (
+                      ('selectedAppIds' in existing()
+                        && incoming().selectedAppIds.removeAll(existing().selectedAppIds).size() <= 8
+                        && (incoming().selectedAppIds.removeAll(existing().selectedAppIds).size() == 0
+                            || areAllAppsInWindowEligible(incoming().selectedAppIds.removeAll(existing().selectedAppIds), request.auth.uid)))
+                      || (!('selectedAppIds' in existing())
+                        && incoming().selectedAppIds.removeAll(existing().appId == 'pending-selection' ? [] : [existing().appId]).size() <= 8
+                        && areAllAppsInWindowEligible(incoming().selectedAppIds.removeAll(existing().appId == 'pending-selection' ? [] : [existing().appId]), request.auth.uid))
+                    )
+                  )
+                ))
+              || (existing().status in ['draft', 'pending_payment', 'payment_submitted', 'payment_verified', 'pending_approval', 'awaiting_app_selection', 'approved', 'active', 'paused']
+                && incoming().appId == existing().appId
                 && incoming().status == 'cancelled'
                 && incoming().paymentStatus == existing().paymentStatus
                 && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']))
               || (existing().paymentStatus == 'verified'
                 && existing().adminApproved == true
+                && incoming().appId == existing().appId
                 && ((existing().status == 'active' && incoming().status == 'paused')
                   || (existing().status == 'paused' && incoming().status == 'active'))
                 && incoming().paymentStatus == existing().paymentStatus
@@ -1122,6 +1222,7 @@ service cloud.firestore {
             existing().status in ['active', 'approved']
             && existing().paymentStatus == 'verified'
             && existing().adminApproved == true
+            && incoming().appId == existing().appId
             && incoming().status == existing().status
             && incoming().paymentStatus == existing().paymentStatus
             && incoming().adminApproved == existing().adminApproved

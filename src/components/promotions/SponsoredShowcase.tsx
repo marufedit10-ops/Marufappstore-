@@ -44,11 +44,11 @@ export function SponsoredSection({
   );
 
   // Fire deduplicated impressions when live sponsored slots are rendered
-  const slotIdsKey = slots.map((s) => `${s.campaign.id}:${placement}`).join('|');
+  const slotIdsKey = slots.map((s) => `${s.campaign.id}:${s.app.id}:${placement}`).join('|');
   useEffect(() => {
     if (slots.length === 0) return;
     for (const slot of slots) {
-      trackSponsoredImpression(slot.campaign, placement);
+      trackSponsoredImpression(slot.campaign, placement, slot.app.id);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [slotIdsKey]);
@@ -66,14 +66,14 @@ export function SponsoredSection({
         <div className="grid grid-cols-1 gap-4">
           {slots.slice(0, 2).map((slot) => (
             <SponsoredBannerCard
-              key={slot.campaign.id}
+              key={`${slot.campaign.id}:${slot.app.id}`}
               slot={slot}
               artUrl={
-                slot.campaign.id === primary.campaign.id
+                slot.campaign.id === primary.campaign.id && slot.app.id === primary.app.id
                   ? bannerArt
                   : slot.campaign.bannerImageUrl || slot.app.heroImage || slot.app.screenshots?.[0]
               }
-              onClick={() => trackSponsoredClick(slot.campaign, placement)}
+              onClick={() => trackSponsoredClick(slot.campaign, placement, slot.app.id)}
             />
           ))}
         </div>
@@ -102,13 +102,13 @@ export function SponsoredSection({
             const meta = getCategoryMeta(slot.app.categorySlug);
             return (
               <div
-                key={slot.campaign.id}
+                key={`${slot.campaign.id}:${slot.app.id}`}
                 className="group gold-rimmed-panel rounded-[26px] overflow-hidden flex flex-col sm:flex-row items-stretch"
               >
                 {art && (
                   <Link
                     to={`/apps/${slot.app.slug}`}
-                    onClick={() => trackSponsoredClick(slot.campaign, placement)}
+                    onClick={() => trackSponsoredClick(slot.campaign, placement, slot.app.id)}
                     className="sm:w-[230px] aspect-[16/9] sm:aspect-auto shrink-0 relative overflow-hidden bg-[#141418]"
                   >
                     <SmartMediaImage
@@ -131,7 +131,7 @@ export function SponsoredSection({
 
                     <Link
                       to={`/apps/${slot.app.slug}`}
-                      onClick={() => trackSponsoredClick(slot.campaign, placement)}
+                      onClick={() => trackSponsoredClick(slot.campaign, placement, slot.app.id)}
                       className="flex items-center gap-3"
                     >
                       <AppIconTile
@@ -167,14 +167,14 @@ export function SponsoredSection({
                     <div className="flex items-center gap-2">
                       <Link
                         to={`/apps/${slot.app.slug}`}
-                        onClick={() => trackSponsoredClick(slot.campaign, placement)}
+                        onClick={() => trackSponsoredClick(slot.campaign, placement, slot.app.id)}
                         className="px-3.5 py-1.5 rounded-full glass-subtle text-xs font-medium text-[#F7F7FA] hover:border-[#F4CF6A]/50 transition-colors"
                       >
                         Details
                       </Link>
                       <Link
                         to={`/go/${slot.app.slug}`}
-                        onClick={() => trackSponsoredClick(slot.campaign, placement)}
+                        onClick={() => trackSponsoredClick(slot.campaign, placement, slot.app.id)}
                         className="gold-button px-4 py-1.5 rounded-full text-xs font-semibold inline-flex items-center gap-1.5"
                       >
                         <Download className="w-3.5 h-3.5" />
@@ -210,13 +210,13 @@ export function SponsoredSection({
             const meta = getCategoryMeta(slot.app.categorySlug);
             return (
               <div
-                key={slot.campaign.id}
+                key={`${slot.campaign.id}:${slot.app.id}`}
                 className="group shrink-0 w-[268px] sm:w-[290px] glass-panel glass-panel-hover rounded-[22px] p-4 flex flex-col justify-between gap-3"
               >
                 <div className="flex items-start gap-3">
                   <Link
                     to={`/apps/${slot.app.slug}`}
-                    onClick={() => trackSponsoredClick(slot.campaign, placement)}
+                    onClick={() => trackSponsoredClick(slot.campaign, placement, slot.app.id)}
                     className="shrink-0"
                   >
                     <AppIconTile
@@ -229,7 +229,7 @@ export function SponsoredSection({
                   </Link>
                   <Link
                     to={`/apps/${slot.app.slug}`}
-                    onClick={() => trackSponsoredClick(slot.campaign, placement)}
+                    onClick={() => trackSponsoredClick(slot.campaign, placement, slot.app.id)}
                     className="min-w-0 flex-1"
                   >
                     <span className="text-[10px] font-semibold uppercase tracking-wider text-[#F4CF6A] block">
@@ -253,7 +253,7 @@ export function SponsoredSection({
                   </span>
                   <Link
                     to={`/go/${slot.app.slug}`}
-                    onClick={() => trackSponsoredClick(slot.campaign, placement)}
+                    onClick={() => trackSponsoredClick(slot.campaign, placement, slot.app.id)}
                     className="px-3.5 py-1.5 rounded-full gold-button text-[11px] font-semibold inline-flex items-center gap-1"
                   >
                     <Download className="w-3 h-3" />
@@ -283,9 +283,9 @@ export function SponsoredSection({
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
           {slots.map((slot) => (
             <SponsoredCompactCard
-              key={slot.campaign.id}
+              key={`${slot.campaign.id}:${slot.app.id}`}
               slot={slot}
-              onClick={() => trackSponsoredClick(slot.campaign, placement)}
+              onClick={() => trackSponsoredClick(slot.campaign, placement, slot.app.id)}
             />
           ))}
         </div>
@@ -312,9 +312,9 @@ export function SponsoredSection({
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
         {slots.map((slot) => (
           <SponsoredCompactCard
-            key={slot.campaign.id}
+            key={`${slot.campaign.id}:${slot.app.id}`}
             slot={slot}
-            onClick={() => trackSponsoredClick(slot.campaign, placement)}
+            onClick={() => trackSponsoredClick(slot.campaign, placement, slot.app.id)}
           />
         ))}
       </div>

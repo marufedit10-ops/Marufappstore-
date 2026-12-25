@@ -54,6 +54,14 @@ function stripUndefined<T extends Record<string, unknown>>(obj: T): T {
   return out as T;
 }
 
+function normalizePackage(id: string, raw: Omit<PromotionPackage, 'id'> & Partial<Pick<PromotionPackage, 'id'>>): PromotionPackage {
+  return {
+    ...raw,
+    id: raw.id || id,
+    maxAppsPerCampaign: Math.max(1, Math.min(50, Math.round(Number(raw.maxAppsPerCampaign) || 1))),
+  };
+}
+
 export const promotionRepo = {
   async fetchPublicPackages(): Promise<PromotionPackage[]> {
     const path = 'promotion_packages';
@@ -67,7 +75,7 @@ export const promotionRepo = {
           const snap = await getDocs(q);
           recordFirebaseRead(path, snap.size, performance.now() - started);
           return snap.docs
-            .map((d) => ({ id: d.id, ...(d.data() as Omit<PromotionPackage, 'id'>) }))
+            .map((d) => normalizePackage(d.id, d.data() as Omit<PromotionPackage, 'id'>))
             .sort((a, b) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0));
         } catch (error) {
           recordFirebaseError(path, 'list', error);
@@ -86,7 +94,7 @@ export const promotionRepo = {
       const snap = await getDocs(q);
       recordFirebaseRead(path, snap.size, performance.now() - started);
       return snap.docs
-        .map((d) => ({ id: d.id, ...(d.data() as Omit<PromotionPackage, 'id'>) }))
+        .map((d) => normalizePackage(d.id, d.data() as Omit<PromotionPackage, 'id'>))
         .sort((a, b) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0));
     } catch (error) {
       recordFirebaseError(path, 'list_admin', error);
@@ -294,7 +302,7 @@ export const promotionRepo = {
 
       return {
         packages: pkgSnap.docs
-          .map((d) => d.data() as PromotionPackage)
+          .map((d) => normalizePackage(d.id, d.data() as Omit<PromotionPackage, 'id'>))
           .sort((a, b) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0)),
         placements,
         settings,
@@ -521,6 +529,7 @@ export const promotionRepo = {
         currency: 'BDT',
         durationDays: 3,
         allowedPlacements: ['search_sponsored', 'category_featured'],
+        maxAppsPerCampaign: 1,
         maxActiveCampaigns: 5,
         maxImpressionsPerCampaign: 0,
         active: true,
@@ -536,6 +545,7 @@ export const promotionRepo = {
         currency: 'BDT',
         durationDays: 7,
         allowedPlacements: ['home_featured', 'suggested_for_you', 'category_featured', 'search_sponsored'],
+        maxAppsPerCampaign: 3,
         maxActiveCampaigns: 4,
         maxImpressionsPerCampaign: 0,
         active: true,
@@ -551,6 +561,7 @@ export const promotionRepo = {
         currency: 'BDT',
         durationDays: 14,
         allowedPlacements: ['home_banner', 'home_featured', 'suggested_for_you', 'search_sponsored', 'category_featured'],
+        maxAppsPerCampaign: 5,
         maxActiveCampaigns: 3,
         maxImpressionsPerCampaign: 0,
         active: true,
@@ -566,6 +577,7 @@ export const promotionRepo = {
         currency: 'BDT',
         durationDays: 30,
         allowedPlacements: ['spotlight', 'home_banner', 'home_featured', 'suggested_for_you'],
+        maxAppsPerCampaign: 10,
         maxActiveCampaigns: 2,
         maxImpressionsPerCampaign: 0,
         active: true,

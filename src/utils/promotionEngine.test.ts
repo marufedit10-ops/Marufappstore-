@@ -4,11 +4,15 @@ import type { AppListing } from '../types/app';
 import type {
   PaymentMethodRecord,
   PromotionCampaign,
+  PromotionPackage,
   PromotionPayment,
 } from '../types/promotion';
 import {
   DEFAULT_PROMOTION_PLACEMENTS,
   DEFAULT_PROMOTION_SETTINGS,
+  buildAdminRemoveAppPatch,
+  buildCampaignSelectionPatch,
+  buildPackageCampaignDraft,
   buildPaymentSnapshot,
   buildTransactionClaimKey,
   computeAdminPromotionSummary,
@@ -18,10 +22,15 @@ import {
   dhakaLocalToUtcIso,
   filterActiveSponsoredForPlacement,
   formatPaymentStatusCode,
+  getCampaignMaxAppsLimit,
+  getCampaignSelectedAppIds,
+  getEligibleAppsForDeveloper,
+  getPackageMaxApps,
   getPaymentStatusMeta,
   isCampaignCurrentlyLive,
   resolvePaymentSnapshotDisplay,
   toDhakaDatetimeLocalValue,
+  validateCampaignAppSelection,
   validatePaymentSubmissionInput,
 } from './promotionEngine';
 
@@ -474,5 +483,404 @@ describe('promotionEngine', () => {
 
     const summary = computeAdminPromotionSummary([], existing, '2026-12-24T10:00:00.000Z');
     assert.equal(summary.pendingPayments, 1);
+  });
+});
+
+function makePackage(overrides: Partial<PromotionPackage> = {}): PromotionPackage {
+  return {
+    id: 'pkg-multi-3',
+    name: 'Growth Bundle',
+    description: 'Promote multiple eligible apps under one verified campaign.',
+    price: 2200,
+    currency: 'BDT',
+    durationDays: 7,
+    allowedPlacements: ['home_featured', 'search_sponsored'],
+    maxAppsPerCampaign: 3,
+    maxActiveCampaigns: 5,
+    maxImpressionsPerCampaign: 0,
+    active: true,
+    sortOrder: 1,
+    createdAt: '2026-12-01T00:00:00.000Z',
+    updatedAt: '2026-12-01T00:00:00.000Z',
+    ...overrides,
+  };
+}
+
+describe('package-based multi-app promotion system (12 required scenarios)', () => {
+  const devApps: AppListing[] = Array.from({ length: 12 }, (_, idx) =>
+    makeApp({
+      id: `dev-app-${idx + 1}`,
+      slug: `dev-app-${idx + 1}`,
+      name: `Developer App ${idx + 1}`,
+      developerId: 'dev-1',
+      categorySlug: 'tools',
+      status: 'published',
+      visible: true,
+    }),
+  );
+
+  it('TC1: supports dynamic Admin-configured maxAppsPerCampaign without hardcoding', () => {
+    assert.equal(getPackageMaxApps(makePackage({ maxAppsPerCampaign: 2 })), 2);
+    assert.equal(getPackageMaxApps(makePackage({ maxAppsPerCampaign: 7 })), 7);
+    assert.equal(getPackageMaxApps(makePackage({ maxAppsPerCampaign: 0 })), 1);
+    assert.equal(getPackageMaxApps(makePackage({ maxAppsPerCampaign: 80 })), 50);
+  });
+
+  it('TC2: blocks app selection and Sponsored display while payment is unverified or unapproved', () => {
+    const pkg = makePackage({ maxAppsPerCampaign: 3, price: 2400 });
+    const startAt = '2026-12-20T00:00:00.000Z';
+    const draft = buildPackageCampaignDraft({
+      id: 'camp-tc2',
+      pkg,
+      developerId: 'dev-1',
+      developerName: 'Studio One',
+      placement: 'home_featured',
+      startAtIso: startAt,
+      submitNow: true,
+      nowIso: '2026-12-20T00:00:00.000Z',
+    });
+
+    assert.equal(draft.appId, 'pending-selection');
+    assert.equal(draft.packagePriceSnapshot, 2400);
+    assert.equal(draft.maxAppsPerCampaignSnapshot, 3);
+    assert.deepEqual(draft.selectedAppIds, []);
+
+    const submittedPending: PromotionCampaign = {
+      ...draft,
+      status: 'payment_submitted',
+      paymentStatus: 'pending_verification',
+      paymentRecordId: 'pay-tc2',
+    };
+
+    const blockedPendingPay = validateCampaignAppSelection({
+      campaign: submittedPending,
+      selectedAppIds: ['dev-app-1'],
+      allApps: devApps,
+      developerId: 'dev-1',
+    });
+    assert.equal(blockedPendingPay.ok, false);
+
+    const blockedUnapproved: PromotionCampaign = {
+      ...submittedPending,
+      paymentStatus: 'verified',
+      adminApproved: false,
+      status: 'pending_approval',
+    };
+    const blockedAppCheck = validateCampaignAppSelection({
+      campaign: blockedUnapproved,
+      selectedAppIds: ['dev-app-1'],
+      allApps: devApps,
+      developerId: 'dev-1',
+    });
+    assert.equal(blockedAppCheck.ok, false);
+
+    const map = Object.fromEntries(DEFAULT_PROMOTION_PLACEMENTS.map((p) => [p.id, p]));
+    assert.equal(
+      isCampaignCurrentlyLive(submittedPending, map, DEFAULT_PROMOTION_SETTINGS, '2026-12-24T10:00:00.000Z'),
+      false,
+    );
+  });
+
+  it('TC3 & TC4 & TC5: enforces min 1 app, allows up to package limit, and rejects exceeding limit', () => {
+    const unlocked: PromotionCampaign = {
+      ...buildPackageCampaignDraft({
+        id: 'camp-tc3',
+        pkg: makePackage({ maxAppsPerCampaign: 3 }),
+        developerId: 'dev-1',
+        developerName: 'Studio One',
+        placement: 'home_featured',
+        startAtIso: '2026-12-20T00:00:00.000Z',
+        submitNow: true,
+      }),
+      status: 'awaiting_app_selection',
+      paymentStatus: 'verified',
+      adminApproved: true,
+      campaignApprovalStatus: 'approved',
+    };
+
+    // TC5: selecting 0 apps fails
+    const zeroResult = validateCampaignAppSelection({
+      campaign: unlocked,
+      selectedAppIds: [],
+      allApps: devApps,
+      developerId: 'dev-1',
+    });
+    assert.equal(zeroResult.ok, false);
+
+    // TC4: selecting 4 apps for max=3 fails
+    const overLimit = validateCampaignAppSelection({
+      campaign: unlocked,
+      selectedAppIds: ['dev-app-1', 'dev-app-2', 'dev-app-3', 'dev-app-4'],
+      allApps: devApps,
+      developerId: 'dev-1',
+    });
+    assert.equal(overLimit.ok, false);
+
+    // TC3: selecting 3 apps succeeds and transitions to active
+    const valid = validateCampaignAppSelection({
+      campaign: unlocked,
+      selectedAppIds: ['dev-app-1', 'dev-app-2', 'dev-app-3'],
+      allApps: devApps,
+      developerId: 'dev-1',
+    });
+    assert.equal(valid.ok, true);
+    if (valid.ok) {
+      assert.deepEqual(valid.cleanIds, ['dev-app-1', 'dev-app-2', 'dev-app-3']);
+      const patch = buildCampaignSelectionPatch({
+        campaign: unlocked,
+        selectedApps: valid.selectedApps,
+        snapshots: valid.snapshots,
+        startAtIso: '2026-12-20T00:00:00.000Z',
+        nowIso: '2026-12-24T10:00:00.000Z',
+      });
+      assert.equal(patch.status, 'active');
+      assert.equal(patch.selectedAppCount, 3);
+      assert.equal(patch.appId, 'dev-app-1');
+    }
+  });
+
+  it('TC6: supports deselecting an existing app and swapping in another eligible app', () => {
+    const activeCamp = makeCampaign({
+      developerId: 'dev-1',
+      maxAppsPerCampaignSnapshot: 3,
+      selectedAppIds: ['dev-app-1', 'dev-app-2', 'dev-app-3'],
+      selectedAppCount: 3,
+      status: 'active',
+    });
+
+    const swapped = validateCampaignAppSelection({
+      campaign: activeCamp,
+      selectedAppIds: ['dev-app-1', 'dev-app-3', 'dev-app-5'],
+      allApps: devApps,
+      developerId: 'dev-1',
+    });
+    assert.equal(swapped.ok, true);
+    if (swapped.ok) {
+      const patch = buildCampaignSelectionPatch({
+        campaign: activeCamp,
+        selectedApps: swapped.selectedApps,
+        snapshots: swapped.snapshots,
+        startAtIso: activeCamp.startAt,
+        nowIso: '2026-12-24T10:00:00.000Z',
+      });
+      assert.deepEqual(patch.selectedAppIds, ['dev-app-1', 'dev-app-3', 'dev-app-5']);
+      assert.equal(patch.selectedAppCount, 3);
+      assert.equal(patch.selectedAppsSnapshot?.length, 3);
+    }
+  });
+
+  it('TC7 & TC8: blocks cross-developer ownership tampering and non-published/suspended apps', () => {
+    const mixedCatalog: AppListing[] = [
+      ...devApps.slice(0, 2),
+      makeApp({ id: 'other-dev-app', name: 'Foreign App', developerId: 'dev-2', status: 'published' }),
+      makeApp({ id: 'pending-app', name: 'Pending App', developerId: 'dev-1', status: 'pending_review' }),
+      makeApp({ id: 'rejected-app', name: 'Rejected App', developerId: 'dev-1', status: 'rejected' }),
+      makeApp({ id: 'suspended-app', name: 'Suspended App', developerId: 'dev-1', status: 'suspended' }),
+    ];
+
+    const eligible = getEligibleAppsForDeveloper(mixedCatalog, 'dev-1');
+    assert.deepEqual(
+      eligible.map((a) => a.id),
+      ['dev-app-1', 'dev-app-2'],
+    );
+
+    const camp = makeCampaign({
+      developerId: 'dev-1',
+      maxAppsPerCampaignSnapshot: 5,
+      status: 'awaiting_app_selection',
+    });
+
+    const foreignCheck = validateCampaignAppSelection({
+      campaign: camp,
+      selectedAppIds: ['other-dev-app'],
+      allApps: mixedCatalog,
+      developerId: 'dev-1',
+    });
+    assert.equal(foreignCheck.ok, false);
+
+    for (const badId of ['pending-app', 'rejected-app', 'suspended-app']) {
+      const statusCheck = validateCampaignAppSelection({
+        campaign: camp,
+        selectedAppIds: [badId],
+        allApps: mixedCatalog,
+        developerId: 'dev-1',
+      });
+      assert.equal(statusCheck.ok, false);
+    }
+
+    // Even if tampered IDs exist in a stored campaign, storefront rendering excludes them
+    const forgedCamp = makeCampaign({
+      developerId: 'dev-1',
+      placement: 'home_featured',
+      maxAppsPerCampaignSnapshot: 5,
+      selectedAppIds: ['dev-app-1', 'other-dev-app', 'suspended-app'],
+      status: 'active',
+    });
+    const rendered = filterActiveSponsoredForPlacement(
+      [forgedCamp],
+      mixedCatalog,
+      DEFAULT_PROMOTION_PLACEMENTS,
+      DEFAULT_PROMOTION_SETTINGS,
+      'home_featured',
+      { nowIso: '2026-12-24T10:00:00.000Z' },
+    );
+    assert.deepEqual(
+      rendered.map((r) => r.app.id),
+      ['dev-app-1'],
+    );
+  });
+
+  it('TC9: isolates Sponsored placement strictly to the 3 selected apps out of 12 owned apps', () => {
+    const camp = makeCampaign({
+      id: 'camp-isolation',
+      developerId: 'dev-1',
+      placement: 'home_featured',
+      maxAppsPerCampaignSnapshot: 3,
+      selectedAppIds: ['dev-app-2', 'dev-app-7', 'dev-app-11'],
+      selectedAppCount: 3,
+      status: 'active',
+    });
+    const slots = filterActiveSponsoredForPlacement(
+      [camp],
+      devApps,
+      DEFAULT_PROMOTION_PLACEMENTS,
+      DEFAULT_PROMOTION_SETTINGS,
+      'home_featured',
+      { nowIso: '2026-12-24T10:00:00.000Z' },
+    );
+    assert.deepEqual(
+      slots.map((s) => s.app.id),
+      ['dev-app-2', 'dev-app-7', 'dev-app-11'],
+    );
+    assert.equal(slots.length, 3);
+  });
+
+  it('TC10: Admin individual app removal stops Sponsored placement only for the removed app', () => {
+    const camp = makeCampaign({
+      id: 'camp-admin-remove',
+      developerId: 'dev-1',
+      placement: 'home_featured',
+      maxAppsPerCampaignSnapshot: 3,
+      selectedAppIds: ['dev-app-1', 'dev-app-2', 'dev-app-3'],
+      selectedAppCount: 3,
+      status: 'active',
+    });
+    const nowIso = '2026-12-24T10:00:00.000Z';
+
+    const patch1 = buildAdminRemoveAppPatch(camp, 'dev-app-2', devApps, nowIso);
+    const updatedCamp1: PromotionCampaign = { ...camp, ...patch1 };
+    assert.deepEqual(updatedCamp1.selectedAppIds, ['dev-app-1', 'dev-app-3']);
+    assert.equal(updatedCamp1.selectedAppCount, 2);
+    assert.equal(updatedCamp1.status, 'active');
+
+    const slotsAfterFirstRemove = filterActiveSponsoredForPlacement(
+      [updatedCamp1],
+      devApps,
+      DEFAULT_PROMOTION_PLACEMENTS,
+      DEFAULT_PROMOTION_SETTINGS,
+      'home_featured',
+      { nowIso },
+    );
+    assert.deepEqual(
+      slotsAfterFirstRemove.map((s) => s.app.id),
+      ['dev-app-1', 'dev-app-3'],
+    );
+
+    const patch2 = buildAdminRemoveAppPatch(updatedCamp1, 'dev-app-1', devApps, nowIso);
+    const patch3 = buildAdminRemoveAppPatch({ ...updatedCamp1, ...patch2 }, 'dev-app-3', devApps, nowIso);
+    assert.deepEqual(patch3.selectedAppIds, []);
+    assert.equal(patch3.status, 'awaiting_app_selection');
+  });
+
+  it('TC11: stops Sponsored placements on expiration, pause, or cancellation without removing app listings', () => {
+    const camp = makeCampaign({
+      developerId: 'dev-1',
+      placement: 'home_featured',
+      maxAppsPerCampaignSnapshot: 3,
+      selectedAppIds: ['dev-app-1', 'dev-app-2'],
+      selectedAppCount: 2,
+      startAt: '2026-12-20T00:00:00.000Z',
+      endAt: '2026-12-27T00:00:00.000Z',
+      status: 'active',
+    });
+
+    const afterExpiry = '2026-12-28T00:00:00.000Z';
+    assert.equal(computeScheduledTransition(camp, afterExpiry), 'completed');
+    assert.equal(
+      filterActiveSponsoredForPlacement(
+        [camp],
+        devApps,
+        DEFAULT_PROMOTION_PLACEMENTS,
+        DEFAULT_PROMOTION_SETTINGS,
+        'home_featured',
+        { nowIso: afterExpiry },
+      ).length,
+      0,
+    );
+
+    for (const stoppedStatus of ['paused', 'cancelled'] as const) {
+      assert.equal(
+        filterActiveSponsoredForPlacement(
+          [{ ...camp, status: stoppedStatus }],
+          devApps,
+          DEFAULT_PROMOTION_PLACEMENTS,
+          DEFAULT_PROMOTION_SETTINGS,
+          'home_featured',
+          { nowIso: '2026-12-24T10:00:00.000Z' },
+        ).length,
+        0,
+      );
+    }
+    // Original catalog apps remain untouched
+    assert.equal(devApps.length, 12);
+  });
+
+  it('TC12: preserves historical campaign limit/price snapshots after Admin edits package, and hides mid-campaign suspended apps cleanly', () => {
+    const pkg = makePackage({ id: 'pkg-snap', price: 1500, maxAppsPerCampaign: 3 });
+    const purchased = buildPackageCampaignDraft({
+      id: 'camp-snap',
+      pkg,
+      developerId: 'dev-1',
+      developerName: 'Studio One',
+      placement: 'home_featured',
+      startAtIso: '2026-12-20T00:00:00.000Z',
+      submitNow: true,
+    });
+
+    // Admin later changes package configuration to max 8 apps and price 4500
+    pkg.maxAppsPerCampaign = 8;
+    pkg.price = 4500;
+
+    // Purchased campaign keeps its original immutable snapshots
+    assert.equal(getCampaignMaxAppsLimit(purchased), 3);
+    assert.equal(purchased.packagePriceSnapshot, 1500);
+    assert.equal(purchased.price, 1500);
+
+    // Mid-campaign app suspension immediately hides only the suspended app while sibling stays live
+    const midCatalog = devApps.map((a) =>
+      a.id === 'dev-app-2' ? { ...a, status: 'suspended' as const } : a,
+    );
+    const liveCamp: PromotionCampaign = {
+      ...purchased,
+      paymentStatus: 'verified',
+      adminApproved: true,
+      campaignApprovalStatus: 'approved',
+      status: 'active',
+      selectedAppIds: ['dev-app-1', 'dev-app-2'],
+      selectedAppCount: 2,
+    };
+    const slots = filterActiveSponsoredForPlacement(
+      [liveCamp],
+      midCatalog,
+      DEFAULT_PROMOTION_PLACEMENTS,
+      DEFAULT_PROMOTION_SETTINGS,
+      'home_featured',
+      { nowIso: '2026-12-24T10:00:00.000Z' },
+    );
+    assert.deepEqual(
+      slots.map((s) => s.app.id),
+      ['dev-app-1'],
+    );
+    assert.deepEqual(getCampaignSelectedAppIds(liveCamp), ['dev-app-1', 'dev-app-2']);
   });
 });

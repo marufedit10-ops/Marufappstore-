@@ -12,6 +12,7 @@ export type PromotionCampaignStatus =
   | 'payment_submitted'
   | 'payment_verified'
   | 'pending_approval'
+  | 'awaiting_app_selection'
   | 'approved'
   | 'active'
   | 'paused'
@@ -67,6 +68,7 @@ export interface PromotionPackage {
   currency: string;
   durationDays: number;
   allowedPlacements: PromotionPlacementId[];
+  maxAppsPerCampaign: number;
   maxActiveCampaigns: number;
   maxImpressionsPerCampaign: number;
   active: boolean;
@@ -103,8 +105,19 @@ export interface PromotionSettings {
   updatedAt: string;
 }
 
+export interface CampaignAppSnapshot {
+  id: string;
+  slug: string;
+  name: string;
+  iconUrl?: string;
+  iconGlyph: string;
+  categorySlug: string;
+  versionName?: string;
+}
+
 export interface PromotionCampaign {
   id: string;
+  // Primary display app (synced to first selected app for backward-compatible tables/analytics)
   appId: string;
   appSlug: string;
   appName: string;
@@ -118,8 +131,16 @@ export interface PromotionCampaign {
   packageName: string;
   placement: PromotionPlacementId;
   price: number;
+  packagePriceSnapshot?: number;
   currency: string;
   durationDays: number;
+  // Immutable package-limit snapshot captured at purchase time
+  maxAppsPerCampaignSnapshot?: number;
+  // Explicitly selected app IDs scoped solely to this campaign
+  selectedAppIds?: string[];
+  selectedAppCount?: number;
+  selectedAppsSnapshot?: CampaignAppSnapshot[];
+  paymentRecordId?: string;
   bannerHeadline?: string;
   bannerSubtitle?: string;
   bannerImageUrl?: string;
@@ -128,6 +149,7 @@ export interface PromotionCampaign {
   status: PromotionCampaignStatus;
   paymentStatus: PromotionPaymentStatus;
   adminApproved: boolean;
+  campaignApprovalStatus?: 'pending' | 'approved' | 'rejected';
   rejectionReason?: string;
   adminNote?: string;
   impressions: number;
@@ -143,6 +165,7 @@ export interface PromotionPayment {
   campaignId: string;
   appId: string;
   appName: string;
+  selectedAppCount?: number;
   developerId: string;
   developerName: string;
   packageId: string;

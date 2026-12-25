@@ -25,6 +25,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import { usePromotions } from '../../contexts/PromotionContext';
+import { useStore } from '../../contexts/StoreContext';
 import { useToast } from '../../contexts/ToastContext';
 import type {
   PromotionCampaignStatus,
@@ -39,7 +40,10 @@ import {
   computeCtr,
   formatDhakaDateTime,
   formatPaymentStatusCode,
+  getCampaignMaxAppsLimit,
+  getCampaignSelectedAppIds,
   getCampaignStatusMeta,
+  getPackageMaxApps,
   getPaymentStatusMeta,
   getPlacementLabel,
   resolvePaymentSnapshotDisplay,
@@ -56,6 +60,7 @@ type AdminPromoTab =
   | 'settings';
 
 export function AdminPromotionManagement({ globalSearch = '' }: { globalSearch?: string }) {
+  const { apps } = useStore();
   const {
     packages,
     placements,
@@ -70,6 +75,7 @@ export function AdminPromotionManagement({ globalSearch = '' }: { globalSearch?:
     saveSettingsAdmin,
     reviewPaymentAdmin,
     updateCampaignAdmin,
+    removeAppFromCampaignAdmin,
     reconcileSchedulesAdmin,
     seedStarterPromotionAdmin,
   } = usePromotions();
@@ -82,6 +88,7 @@ export function AdminPromotionManagement({ globalSearch = '' }: { globalSearch?:
   const [paymentNotes, setPaymentNotes] = useState<Record<string, string>>({});
   const [paymentSearch, setPaymentSearch] = useState('');
   const [selectedPaymentDetail, setSelectedPaymentDetail] = useState<PromotionPayment | null>(null);
+  const [selectedCampaignIdDetail, setSelectedCampaignIdDetail] = useState<string | null>(null);
   const [seeding, setSeeding] = useState(false);
   const [syncing, setSyncing] = useState(false);
 
@@ -96,6 +103,7 @@ export function AdminPromotionManagement({ globalSearch = '' }: { globalSearch?:
   const [pkgPlacements, setPkgPlacements] = useState<PromotionPlacementId[]>(['home_featured']);
   const [pkgMaxActive, setPkgMaxActive] = useState('5');
   const [pkgMaxImpr, setPkgMaxImpr] = useState('0');
+  const [pkgMaxApps, setPkgMaxApps] = useState('3');
   const [pkgSortOrder, setPkgSortOrder] = useState('1');
   const [pkgActive, setPkgActive] = useState(true);
 
@@ -200,6 +208,7 @@ export function AdminPromotionManagement({ globalSearch = '' }: { globalSearch?:
     setPkgPlacements(['home_featured', 'suggested_for_you']);
     setPkgMaxActive('5');
     setPkgMaxImpr('0');
+    setPkgMaxApps('3');
     setPkgSortOrder(String(packages.length + 1));
     setPkgActive(true);
     setPkgModalOpen(true);
@@ -215,6 +224,7 @@ export function AdminPromotionManagement({ globalSearch = '' }: { globalSearch?:
     setPkgPlacements(pkg.allowedPlacements);
     setPkgMaxActive(String(pkg.maxActiveCampaigns));
     setPkgMaxImpr(String(pkg.maxImpressionsPerCampaign));
+    setPkgMaxApps(String(getPackageMaxApps(pkg)));
     setPkgSortOrder(String(pkg.sortOrder));
     setPkgActive(pkg.active);
     setPkgModalOpen(true);
@@ -230,6 +240,7 @@ export function AdminPromotionManagement({ globalSearch = '' }: { globalSearch?:
       currency: pkgCurrency,
       durationDays: Number(pkgDays) || 1,
       allowedPlacements: pkgPlacements,
+      maxAppsPerCampaign: Math.max(1, Math.min(50, Math.round(Number(pkgMaxApps) || 1))),
       maxActiveCampaigns: Number(pkgMaxActive) || 0,
       maxImpressionsPerCampaign: Number(pkgMaxImpr) || 0,
       active: pkgActive,
@@ -478,6 +489,7 @@ export function AdminPromotionManagement({ globalSearch = '' }: { globalSearch?:
                 'payment_submitted',
                 'payment_verified',
                 'pending_approval',
+                'awaiting_app_selection',
                 'approved',
                 'active',
                 'paused',
@@ -526,6 +538,8 @@ export function AdminPromotionManagement({ globalSearch = '' }: { globalSearch?:
                     const payMeta = getPaymentStatusMeta(camp.paymentStatus);
                     const ctr = computeCtr(camp.impressions, camp.clicks);
                     const noteVal = campaignNotes[camp.id] || '';
+                    const selectedIds = getCampaignSelectedAppIds(camp);
+                    const maxAllowed = getCampaignMaxAppsLimit(camp);
                     return (
                       <tr key={camp.id} className="hover:bg-white/[0.02] align-top">
                         <td className="py-3.5 px-5">
@@ -539,7 +553,12 @@ export function AdminPromotionManagement({ globalSearch = '' }: { globalSearch?:
                             />
                             <div className="min-w-0">
                               <p className="font-semibold text-[#F7F7FA]">{camp.appName}</p>
-                              <p className="text-[11px] text-[#A8A8B3]">{camp.developerName}</p>
+                              <p className="text-[11px] text-[#A8A8B3]">
+                                {camp.developerName} ·{' '}
+                                <span className="text-[#F4CF6A] font-medium tabular-nums">
+                                  {selectedIds.length} / {maxAllowed} apps
+                                </span>
+                              </p>
                               <p className="font-mono text-[10px] text-[#74747F]">{camp.id}</p>
                             </div>
                           </div>
@@ -548,7 +567,7 @@ export function AdminPromotionManagement({ globalSearch = '' }: { globalSearch?:
                           <p className="font-medium text-[#F7F7FA]">{camp.packageName}</p>
                           <p className="text-[#A8A8B3]">{getPlacementLabel(camp.placement)}</p>
                           <p className="text-[#F4CF6A] font-semibold tabular-nums">
-                            {camp.price} {camp.currency} · {camp.durationDays}d
+                            {camp.packagePriceSnapshot ?? camp.price} {camp.currency} · {camp.durationDays}d · Max {maxAllowed} apps
                           </p>
                         </td>
                         <td className="py-3.5 px-4 text-[#A8A8B3] tabular-nums">
@@ -567,7 +586,7 @@ export function AdminPromotionManagement({ globalSearch = '' }: { globalSearch?:
                           </p>
                           <p className="text-[#F4CF6A]">{ctr.toFixed(2)}% CTR</p>
                         </td>
-                        <td className="py-3.5 px-5 text-right space-y-2 min-w-[230px]">
+                        <td className="py-3.5 px-5 text-right space-y-2 min-w-[250px]">
                           <input
                             type="text"
                             value={noteVal}
@@ -578,6 +597,14 @@ export function AdminPromotionManagement({ globalSearch = '' }: { globalSearch?:
                             className="glass-input w-full rounded-lg px-2.5 py-1 text-[11px]"
                           />
                           <div className="flex flex-wrap justify-end gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => setSelectedCampaignIdDetail(camp.id)}
+                              className="px-2.5 py-1 rounded-lg border border-white/15 text-[11px] text-[#F7F7FA] hover:border-[#F4CF6A]/50 inline-flex items-center gap-1"
+                            >
+                              <Eye className="w-3 h-3" />
+                              <span>Apps ({selectedIds.length})</span>
+                            </button>
                             {!camp.adminApproved &&
                               !['rejected', 'cancelled', 'completed'].includes(camp.status) && (
                                 <button
@@ -593,7 +620,7 @@ export function AdminPromotionManagement({ globalSearch = '' }: { globalSearch?:
                                   Approve
                                 </button>
                               )}
-                            {camp.status === 'active' && (
+                            {(camp.status === 'active' || camp.status === 'approved' || camp.status === 'awaiting_app_selection') && (
                               <button
                                 type="button"
                                 onClick={() =>
@@ -935,6 +962,9 @@ export function AdminPromotionManagement({ globalSearch = '' }: { globalSearch?:
                       </button>
                     </div>
                     <p className="text-xs text-[#A8A8B3]">{pkg.description}</p>
+                    <p className="text-[11px] font-medium text-[#F4CF6A]">
+                      Max Apps: {getPackageMaxApps(pkg)} per campaign
+                    </p>
                     <p className="text-[11px] text-[#74747F]">
                       Max concurrent: {pkg.maxActiveCampaigns === 0 ? 'Unlimited' : pkg.maxActiveCampaigns} ·
                       Placements: {pkg.allowedPlacements.map((p) => getPlacementLabel(p)).join(', ')}
@@ -1250,7 +1280,22 @@ export function AdminPromotionManagement({ globalSearch = '' }: { globalSearch?:
                 </div>
               </div>
 
-              <div className="grid grid-cols-3 gap-2.5">
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                <div className="space-y-1">
+                  <label htmlFor="pkg-max-apps" className="text-[#F4CF6A] font-medium">
+                    Max Apps / Campaign *
+                  </label>
+                  <input
+                    id="pkg-max-apps"
+                    type="number"
+                    min={1}
+                    max={50}
+                    required
+                    value={pkgMaxApps}
+                    onChange={(e) => setPkgMaxApps(e.target.value)}
+                    className="glass-input w-full rounded-xl px-3 py-2 text-xs font-mono"
+                  />
+                </div>
                 <div className="space-y-1">
                   <label className="text-[#A8A8B3]">Max Concurrent</label>
                   <input
@@ -1530,6 +1575,246 @@ export function AdminPromotionManagement({ globalSearch = '' }: { globalSearch?:
                       className="gold-button px-4 py-2 rounded-xl text-xs font-semibold"
                     >
                       Verify Payment
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+        );
+      })()}
+      {/* Campaign Multi-App Details & Admin Controls Modal */}
+      {selectedCampaignIdDetail && (() => {
+        const camp = campaigns.find((c) => c.id === selectedCampaignIdDetail);
+        if (!camp) return null;
+        const selectedIds = getCampaignSelectedAppIds(camp);
+        const maxAllowed = getCampaignMaxAppsLimit(camp);
+        const noteVal = campaignNotes[camp.id] || '';
+        const stMeta = getCampaignStatusMeta(camp.status);
+        const payMeta = getPaymentStatusMeta(camp.paymentStatus);
+
+        return (
+          <div
+            className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-sm"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="campaign-detail-title"
+          >
+            <div className="glass-panel rounded-3xl w-full max-w-2xl p-5 sm:p-6 space-y-4 max-h-[90vh] overflow-y-auto">
+              <div className="flex items-start justify-between gap-3">
+                <div>
+                  <p className="text-[11px] font-semibold uppercase tracking-wider text-[#F4CF6A]">
+                    Campaign Details &amp; Selected Apps
+                  </p>
+                  <h3 id="campaign-detail-title" className="text-lg font-semibold text-[#F7F7FA]">
+                    {camp.packageName} · {camp.developerName}
+                  </h3>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setSelectedCampaignIdDetail(null)}
+                  aria-label="Close campaign details"
+                  className="text-[#74747F] hover:text-[#F7F7FA]"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+
+              <div className="gold-rimmed-panel rounded-2xl p-4 grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                <div>
+                  <span className="text-[#A8A8B3] block">Campaign ID</span>
+                  <span className="font-mono text-[#F7F7FA] break-all">{camp.id}</span>
+                </div>
+                <div>
+                  <span className="text-[#A8A8B3] block">Developer</span>
+                  <span className="text-[#F7F7FA]">{camp.developerName}</span>
+                  <span className="font-mono text-[10px] text-[#74747F] block break-all">
+                    {camp.developerId}
+                  </span>
+                </div>
+                <div>
+                  <span className="text-[#A8A8B3] block">Package Snapshot</span>
+                  <span className="font-semibold text-[#F4CF6A] tabular-nums">
+                    {camp.packageName} · {camp.packagePriceSnapshot ?? camp.price} {camp.currency} · Max {maxAllowed} App(s)
+                  </span>
+                </div>
+                <div>
+                  <span className="text-[#A8A8B3] block">Payment Verification</span>
+                  <span className="font-semibold text-[#F7F7FA]">
+                    {payMeta.label} {camp.paymentRecordId ? `(${camp.paymentRecordId})` : ''}
+                  </span>
+                </div>
+                <div>
+                  <span className="text-[#A8A8B3] block">Campaign Status &amp; Approval</span>
+                  <span className="font-semibold text-[#F4CF6A]">
+                    {stMeta.label} ({camp.adminApproved ? 'Approved' : 'Pending Approval'})
+                  </span>
+                </div>
+                <div>
+                  <span className="text-[#A8A8B3] block">Schedule (Asia/Dhaka)</span>
+                  <span className="text-[#F7F7FA] tabular-nums block">
+                    Start: {formatDhakaDateTime(camp.startAt)}
+                  </span>
+                  <span className="text-[#A8A8B3] tabular-nums block">
+                    End: {formatDhakaDateTime(camp.endAt)}
+                  </span>
+                </div>
+              </div>
+
+              <div className="space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <p className="text-xs font-semibold text-[#F7F7FA]">
+                    Selected Apps in This Campaign ({selectedIds.length} / {maxAllowed})
+                  </p>
+                  <span className="text-[11px] text-[#A8A8B3]">
+                    Placement: {getPlacementLabel(camp.placement)}
+                  </span>
+                </div>
+
+                {selectedIds.length > 0 ? (
+                  <div className="space-y-2">
+                    {selectedIds.map((appId) => {
+                      const live = apps.find((a) => a.id === appId);
+                      const snap = camp.selectedAppsSnapshot?.find((s) => s.id === appId);
+                      const displayName = live?.name || snap?.name || appId;
+                      const glyph = live?.iconGlyph || snap?.iconGlyph || 'layers';
+                      const iconUrl = live?.iconUrl || snap?.iconUrl;
+                      const version = live?.currentVersion?.versionName || snap?.versionName || '—';
+                      const liveStatus = live?.status || 'removed';
+                      const isLiveEligible = live?.status === 'published' && live?.visible !== false;
+
+                      return (
+                        <div
+                          key={appId}
+                          className="glass-subtle rounded-2xl p-3 flex items-center justify-between gap-3"
+                        >
+                          <div className="flex items-center gap-3 min-w-0">
+                            <AppIconTile
+                              glyph={glyph}
+                              iconUrl={iconUrl}
+                              name={displayName}
+                              size="sm"
+                              goldAccent={isLiveEligible}
+                            />
+                            <div className="min-w-0">
+                              <p className="text-xs font-semibold text-[#F7F7FA] truncate">
+                                {displayName}
+                              </p>
+                              <p className="text-[10px] text-[#A8A8B3] font-mono truncate">
+                                {appId} · v{version}
+                              </p>
+                              <span
+                                className={`inline-block mt-1 px-1.5 py-0.5 rounded text-[9px] font-semibold uppercase border ${
+                                  isLiveEligible
+                                    ? 'bg-emerald-500/15 border-emerald-400/35 text-emerald-300'
+                                    : 'bg-rose-500/15 border-rose-400/35 text-rose-300'
+                                }`}
+                              >
+                                {liveStatus}
+                              </span>
+                            </div>
+                          </div>
+
+                          <button
+                            type="button"
+                            onClick={() =>
+                              void removeAppFromCampaignAdmin(camp.id, appId, noteVal).then((r) => {
+                                if (r.ok) {
+                                  notify(`Removed ${displayName} from campaign.`, 'info');
+                                } else {
+                                  notify(r.error || 'Could not remove app.', 'error');
+                                }
+                              })
+                            }
+                            className="px-2.5 py-1.5 rounded-lg border border-rose-400/30 text-[11px] font-semibold text-rose-300 hover:bg-rose-500/10 inline-flex items-center gap-1 shrink-0"
+                          >
+                            <Trash2 className="w-3 h-3" />
+                            <span>Remove App</span>
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                ) : (
+                  <div className="glass-subtle rounded-2xl p-4 text-xs text-[#A8A8B3]">
+                    No apps selected yet. Once payment is verified and campaign is approved, the developer can select up to {maxAllowed} eligible app(s).
+                  </div>
+                )}
+              </div>
+
+              {!['rejected', 'cancelled', 'completed'].includes(camp.status) && (
+                <div className="space-y-2.5 pt-2 border-t border-white/[0.08]">
+                  <input
+                    type="text"
+                    value={noteVal}
+                    onChange={(e) =>
+                      setCampaignNotes((prev) => ({ ...prev, [camp.id]: e.target.value }))
+                    }
+                    placeholder="Admin action note / rejection reason..."
+                    className="glass-input w-full rounded-xl px-3 py-2 text-xs"
+                  />
+                  <div className="flex flex-wrap justify-end gap-2">
+                    {!camp.adminApproved && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void updateCampaignAdmin(camp.id, 'approve', noteVal).then((r) => {
+                            if (r.ok) notify('Campaign approved & unlocked.', 'success');
+                            else notify(r.error || 'Error', 'error');
+                          })
+                        }
+                        className="gold-button px-3.5 py-1.5 rounded-xl text-xs font-semibold"
+                      >
+                        Approve Campaign
+                      </button>
+                    )}
+                    {camp.status !== 'paused' ? (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void updateCampaignAdmin(camp.id, 'pause', noteVal).then(() =>
+                            notify('Campaign paused.', 'info'),
+                          )
+                        }
+                        className="px-3 py-1.5 rounded-xl border border-amber-400/30 text-xs text-amber-300"
+                      >
+                        Pause
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void updateCampaignAdmin(camp.id, 'resume', noteVal).then((r) => {
+                            if (r.ok) notify('Campaign resumed.', 'success');
+                            else notify(r.error || 'Error', 'error');
+                          })
+                        }
+                        className="px-3 py-1.5 rounded-xl border border-emerald-400/30 text-xs text-emerald-300"
+                      >
+                        Resume
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void updateCampaignAdmin(camp.id, 'reject', noteVal).then(() =>
+                          notify('Campaign rejected.', 'info'),
+                        )
+                      }
+                      className="px-3 py-1.5 rounded-xl border border-rose-400/30 text-xs text-rose-300"
+                    >
+                      Reject
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void updateCampaignAdmin(camp.id, 'cancel', noteVal).then(() =>
+                          notify('Campaign cancelled.', 'info'),
+                        )
+                      }
+                      className="px-3 py-1.5 rounded-xl border border-white/15 text-xs text-[#A8A8B3]"
+                    >
+                      Cancel
                     </button>
                   </div>
                 </div>

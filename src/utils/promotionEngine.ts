@@ -1,8 +1,10 @@
 import type { AppListing } from '../types/app';
 import type {
+  CampaignAppSnapshot,
   PaymentMethodRecord,
   PromotionCampaign,
   PromotionCampaignStatus,
+  PromotionPackage,
   PromotionPayment,
   PromotionPaymentRecordStatus,
   PromotionPaymentStatus,
@@ -158,10 +160,316 @@ export function isCampaignWithinSchedule(
   return startMs <= nowMs && nowMs < endMs;
 }
 
+export function isAppEligibleForPromotion(
+  app: AppListing | null | undefined,
+  developerId: string,
+): boolean {
+  if (!app || !developerId) return false;
+  if (!app.id || !app.slug?.trim() || !app.name?.trim()) return false;
+  if (app.developerId !== developerId) return false;
+  if (app.status !== 'published') return false;
+  if (app.visible === false) return false;
+  if (!app.currentVersion?.versionName?.trim()) return false;
+  if (!app.externalDownload?.url?.startsWith('https://')) return false;
+  if (app.externalDownload.linkHealth === 'dead') return false;
+  return true;
+}
+
+export function getEligibleAppsForDeveloper(
+  allApps: AppListing[],
+  developerId: string,
+): AppListing[] {
+  return allApps
+    .filter((app) => isAppEligibleForPromotion(app, developerId))
+    .sort((a, b) => a.name.localeCompare(b.name));
+}
+
+export function getPackageMaxApps(pkg: Pick<PromotionPackage, 'maxAppsPerCampaign'>): number {
+  return Math.max(1, Math.min(50, Math.round(Number(pkg.maxAppsPerCampaign) || 1)));
+}
+
+export function getCampaignMaxAppsLimit(
+  campaign: Pick<PromotionCampaign, 'maxAppsPerCampaignSnapshot'>,
+): number {
+  return Math.max(1, Math.min(50, Math.round(Number(campaign.maxAppsPerCampaignSnapshot) || 1)));
+}
+
+export function getCampaignSelectedAppIds(
+  campaign: Pick<PromotionCampaign, 'selectedAppIds' | 'appId' | 'maxAppsPerCampaignSnapshot'>,
+): string[] {
+  const cap = getCampaignMaxAppsLimit(campaign);
+  if (Array.isArray(campaign.selectedAppIds)) {
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const raw of campaign.selectedAppIds) {
+      if (typeof raw !== 'string') continue;
+      const clean = raw.trim();
+      if (!clean || clean === 'pending-selection' || seen.has(clean)) continue;
+      seen.add(clean);
+      out.push(clean);
+      if (out.length >= cap) break;
+    }
+    return out;
+  }
+  const legacyId = campaign.appId?.trim();
+  return legacyId && legacyId !== 'pending-selection' ? [legacyId] : [];
+}
+
+export function buildCampaignAppSnapshot(app: AppListing): CampaignAppSnapshot {
+  return {
+    id: app.id,
+    slug: app.slug,
+    name: app.name,
+    iconUrl: app.iconUrl,
+    iconGlyph: app.iconGlyph || 'layers',
+    categorySlug: app.categorySlug,
+    versionName: app.currentVersion?.versionName,
+  };
+}
+
+export function buildPackageCampaignDraft(input: {
+  id?: string;
+  pkg: PromotionPackage;
+  developerId: string;
+  developerName: string;
+  placement: PromotionPlacementId;
+  startAtIso: string;
+  currencyFallback?: string;
+  submitNow: boolean;
+  bannerHeadline?: string;
+  bannerSubtitle?: string;
+  bannerImageUrl?: string;
+  nowIso?: string;
+}): PromotionCampaign {
+  const now = input.nowIso || new Date().toISOString();
+  const durationDays = Math.max(1, Math.round(input.pkg.durationDays));
+  const price = Number(input.pkg.price);
+  const maxAppsSnapshot = getPackageMaxApps(input.pkg);
+
+  return {
+    id: input.id || `camp-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    appId: 'pending-selection',
+    appSlug: 'package-campaign',
+    appName: `${input.pkg.name} (Pending App Selection)`,
+    appIconGlyph: 'layers',
+    categorySlug: 'all',
+    developerId: input.developerId,
+    developerName: input.developerName,
+    packageId: input.pkg.id,
+    packageName: input.pkg.name,
+    placement: input.placement,
+    price,
+    packagePriceSnapshot: price,
+    currency: input.pkg.currency || input.currencyFallback || 'BDT',
+    durationDays,
+    maxAppsPerCampaignSnapshot: maxAppsSnapshot,
+    selectedAppIds: [],
+    selectedAppCount: 0,
+    selectedAppsSnapshot: [],
+    bannerHeadline: input.bannerHeadline?.trim() || undefined,
+    bannerSubtitle: input.bannerSubtitle?.trim() || undefined,
+    bannerImageUrl: input.bannerImageUrl?.trim() || undefined,
+    startAt: input.startAtIso,
+    endAt: computeEndDateIso(input.startAtIso, durationDays),
+    status: input.submitNow ? 'pending_payment' : 'draft',
+    paymentStatus: 'unpaid',
+    adminApproved: false,
+    campaignApprovalStatus: 'pending',
+    impressions: 0,
+    uniqueImpressions: 0,
+    clicks: 0,
+    uniqueClicks: 0,
+    createdAt: now,
+    updatedAt: now,
+  };
+}
+
+export function validateCampaignAppSelection(input: {
+  campaign: PromotionCampaign;
+  selectedAppIds: string[];
+  allApps: AppListing[];
+  developerId: string;
+  isAdmin?: boolean;
+}):
+  | {
+      ok: true;
+      cleanIds: string[];
+      selectedApps: AppListing[];
+      snapshots: CampaignAppSnapshot[];
+    }
+  | { ok: false; error: string } {
+  const { campaign, selectedAppIds, allApps, developerId, isAdmin = false } = input;
+
+  if (!isAdmin && campaign.developerId !== developerId) {
+    return { ok: false, error: 'Unauthorized: you can only configure apps on your own campaign.' };
+  }
+  if (campaign.paymentStatus !== 'verified') {
+    return { ok: false, error: 'Payment must be verified by an administrator before selecting apps.' };
+  }
+  if (!campaign.adminApproved) {
+    return { ok: false, error: 'Campaign approval is required before selecting apps.' };
+  }
+  if (['rejected', 'cancelled', 'completed'].includes(campaign.status)) {
+    return { ok: false, error: `Cannot update apps on a ${campaign.status} campaign.` };
+  }
+  if (!Array.isArray(selectedAppIds)) {
+    return { ok: false, error: 'Invalid app selection payload.' };
+  }
+
+  const maxAllowed = getCampaignMaxAppsLimit(campaign);
+  const cleanIds: string[] = [];
+  const seen = new Set<string>();
+  for (const raw of selectedAppIds) {
+    if (typeof raw !== 'string') continue;
+    const id = raw.trim();
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    cleanIds.push(id);
+  }
+
+  if (cleanIds.length === 0) {
+    return { ok: false, error: 'Select at least 1 eligible published app for this campaign.' };
+  }
+  if (cleanIds.length > maxAllowed) {
+    return {
+      ok: false,
+      error: `Package limit exceeded: this campaign allows a maximum of ${maxAllowed} ${
+        maxAllowed === 1 ? 'app' : 'apps'
+      }.`,
+    };
+  }
+
+  const appById = new Map<string, AppListing>(allApps.map((a) => [a.id, a]));
+  const selectedApps: AppListing[] = [];
+  for (const appId of cleanIds) {
+    const candidate = appById.get(appId);
+    if (!candidate) {
+      return { ok: false, error: `App (${appId}) could not be found in the catalog.` };
+    }
+    if (candidate.developerId !== campaign.developerId) {
+      return {
+        ok: false,
+        error: `Ownership check failed: "${candidate.name}" does not belong to the campaign owner.`,
+      };
+    }
+    if (!isAppEligibleForPromotion(candidate, campaign.developerId)) {
+      return {
+        ok: false,
+        error: `"${candidate.name}" is not eligible (${candidate.status}). Only active Admin-approved published apps can be promoted.`,
+      };
+    }
+    selectedApps.push(candidate);
+  }
+
+  return {
+    ok: true,
+    cleanIds,
+    selectedApps,
+    snapshots: selectedApps.map(buildCampaignAppSnapshot),
+  };
+}
+
+export function buildCampaignSelectionPatch(input: {
+  campaign: PromotionCampaign;
+  selectedApps: AppListing[];
+  snapshots: CampaignAppSnapshot[];
+  startAtIso: string;
+  nowIso?: string;
+}): Partial<PromotionCampaign> {
+  const nowIso = input.nowIso || new Date().toISOString();
+  const cleanIds = input.selectedApps.map((a) => a.id);
+  const first = input.selectedApps[0];
+  const endAtIso = computeEndDateIso(input.startAtIso, input.campaign.durationDays);
+  const startMs = new Date(input.startAtIso).getTime();
+  const endMs = new Date(endAtIso).getTime();
+  const nowMs = new Date(nowIso).getTime();
+
+  let nextStatus: PromotionCampaignStatus = 'approved';
+  if (input.campaign.status === 'paused') {
+    nextStatus = 'paused';
+  } else if (nowMs >= endMs) {
+    nextStatus = 'completed';
+  } else if (nowMs >= startMs) {
+    nextStatus = 'active';
+  } else {
+    nextStatus = 'approved';
+  }
+
+  return {
+    appId: first ? first.id : 'pending-selection',
+    appSlug: first ? first.slug : 'package-campaign',
+    appName: first
+      ? cleanIds.length > 1
+        ? `${first.name} + ${cleanIds.length - 1} more`
+        : first.name
+      : `${input.campaign.packageName} (Pending App Selection)`,
+    appIconUrl: first?.iconUrl,
+    appIconGlyph: first?.iconGlyph || 'layers',
+    appHeroImage: first?.heroImage || first?.screenshots?.[0],
+    categorySlug: first?.categorySlug || 'all',
+    selectedAppIds: cleanIds,
+    selectedAppCount: cleanIds.length,
+    selectedAppsSnapshot: input.snapshots,
+    startAt: input.startAtIso,
+    endAt: endAtIso,
+    status: nextStatus,
+    updatedAt: nowIso,
+  };
+}
+
+export function buildAdminRemoveAppPatch(
+  campaign: PromotionCampaign,
+  appIdToRemove: string,
+  allApps: AppListing[],
+  nowIso: string = new Date().toISOString(),
+): Partial<PromotionCampaign> {
+  const currentIds = getCampaignSelectedAppIds(campaign);
+  const nextIds = currentIds.filter((id) => id !== appIdToRemove);
+  const appById = new Map<string, AppListing>(allApps.map((a) => [a.id, a]));
+  const nextSnapshots: CampaignAppSnapshot[] = nextIds.map((id) => {
+    const live = appById.get(id);
+    if (live) return buildCampaignAppSnapshot(live);
+    const oldSnap = campaign.selectedAppsSnapshot?.find((s) => s.id === id);
+    if (oldSnap) return oldSnap;
+    return {
+      id,
+      slug: campaign.appSlug || 'app',
+      name: id,
+      iconGlyph: campaign.appIconGlyph || 'layers',
+      categorySlug: campaign.categorySlug || 'all',
+    };
+  });
+
+  const first = nextSnapshots[0];
+  let nextStatus = campaign.status;
+  if (nextIds.length === 0 && (campaign.status === 'active' || campaign.status === 'approved')) {
+    nextStatus = 'awaiting_app_selection';
+  }
+
+  return {
+    selectedAppIds: nextIds,
+    selectedAppCount: nextIds.length,
+    selectedAppsSnapshot: nextSnapshots,
+    appId: first ? first.id : 'pending-selection',
+    appSlug: first ? first.slug : 'package-campaign',
+    appName: first
+      ? nextIds.length > 1
+        ? `${first.name} + ${nextIds.length - 1} more`
+        : first.name
+      : `${campaign.packageName} (Pending App Selection)`,
+    appIconUrl: first?.iconUrl,
+    appIconGlyph: first?.iconGlyph || 'layers',
+    categorySlug: first?.categorySlug || 'all',
+    status: nextStatus,
+    updatedAt: nowIso,
+  };
+}
+
 /**
  * Pure gate deciding whether a campaign can render as a Sponsored storefront slot.
- * Never activates on mere transaction submission: requires BOTH paymentStatus === 'verified'
- * AND adminApproved === true, valid active/approved status, within schedule, and enabled placement.
+ * Never activates on mere transaction submission: requires paymentStatus === 'verified',
+ * adminApproved === true, at least 1 selected app within limit, valid active/approved status,
+ * within schedule, and enabled placement.
  */
 export function isCampaignCurrentlyLive(
   campaign: PromotionCampaign,
@@ -174,6 +482,10 @@ export function isCampaignCurrentlyLive(
   if (placementCfg && !placementCfg.enabled) return false;
   if (campaign.paymentStatus !== 'verified' || !campaign.adminApproved) return false;
   if (campaign.status !== 'active' && campaign.status !== 'approved') return false;
+  const selectedIds = getCampaignSelectedAppIds(campaign);
+  if (selectedIds.length === 0 || selectedIds.length > getCampaignMaxAppsLimit(campaign)) {
+    return false;
+  }
   return isCampaignWithinSchedule(campaign, nowIso);
 }
 
@@ -192,6 +504,17 @@ export function computeScheduledTransition(
   const endMs = new Date(campaign.endAt).getTime();
   const nowMs = new Date(nowIso).getTime();
   if (Number.isNaN(startMs) || Number.isNaN(endMs) || Number.isNaN(nowMs)) return null;
+
+  const selectedIds = getCampaignSelectedAppIds(campaign);
+  if (selectedIds.length === 0) {
+    if (campaign.status === 'awaiting_app_selection' && nowMs >= endMs) {
+      return 'completed';
+    }
+    if (campaign.status === 'approved' || campaign.status === 'active') {
+      return nowMs >= endMs ? 'completed' : 'awaiting_app_selection';
+    }
+    return null;
+  }
 
   if (campaign.status === 'approved') {
     if (nowMs >= endMs) return 'completed';
@@ -253,30 +576,39 @@ export function filterActiveSponsoredForPlacement(
   for (const campaign of sorted) {
     if (campaign.placement !== placement) continue;
     if (!isCampaignCurrentlyLive(campaign, placementsMap, settings, nowIso)) continue;
-    const app = appById.get(campaign.appId);
-    if (!app) continue;
-    if (seenAppIds.has(app.id)) continue;
 
-    if (normalizedCat && normalizeCategorySlug(app.categorySlug) !== normalizedCat) {
-      continue;
+    const selectedIds = getCampaignSelectedAppIds(campaign);
+    for (const selectedAppId of selectedIds) {
+      const app = appById.get(selectedAppId);
+      if (!app) continue;
+      // Strict campaign ownership check + valid listing guard
+      if (app.developerId !== campaign.developerId) continue;
+      if (!isAppEligibleForPromotion(app, campaign.developerId)) continue;
+      if (seenAppIds.has(app.id)) continue;
+
+      if (normalizedCat && normalizeCategorySlug(app.categorySlug) !== normalizedCat) {
+        continue;
+      }
+
+      if (options.appType && options.appType !== 'all' && inferAppType(app) !== options.appType) {
+        continue;
+      }
+
+      if (cleanQuery) {
+        const matches =
+          app.name.toLowerCase().includes(cleanQuery) ||
+          app.developerName.toLowerCase().includes(cleanQuery) ||
+          app.shortDescription.toLowerCase().includes(cleanQuery) ||
+          app.categorySlug.toLowerCase().includes(cleanQuery) ||
+          (app.tags || []).some((t) => t.toLowerCase().includes(cleanQuery));
+        if (!matches) continue;
+      }
+
+      seenAppIds.add(app.id);
+      eligible.push({ campaign, app });
+      if (eligible.length >= maxSlots) break;
     }
 
-    if (options.appType && options.appType !== 'all' && inferAppType(app) !== options.appType) {
-      continue;
-    }
-
-    if (cleanQuery) {
-      const matches =
-        app.name.toLowerCase().includes(cleanQuery) ||
-        app.developerName.toLowerCase().includes(cleanQuery) ||
-        app.shortDescription.toLowerCase().includes(cleanQuery) ||
-        app.categorySlug.toLowerCase().includes(cleanQuery) ||
-        (app.tags || []).some((t) => t.toLowerCase().includes(cleanQuery));
-      if (!matches) continue;
-    }
-
-    seenAppIds.add(app.id);
-    eligible.push({ campaign, app });
     if (eligible.length >= maxSlots) break;
   }
 
@@ -327,7 +659,8 @@ export function computeAdminPromotionSummary(
       c.status === 'pending_payment' ||
       c.status === 'payment_submitted' ||
       c.status === 'payment_verified' ||
-      c.status === 'pending_approval'
+      c.status === 'pending_approval' ||
+      c.status === 'awaiting_app_selection'
     ) {
       pendingCampaigns += 1;
     } else if (c.status === 'completed') {
@@ -380,6 +713,8 @@ export function getCampaignStatusMeta(status: PromotionCampaignStatus): {
       return { label: 'Payment Verified', tone: 'emerald' };
     case 'pending_approval':
       return { label: 'Pending Approval', tone: 'gold' };
+    case 'awaiting_app_selection':
+      return { label: 'Select Eligible Apps', tone: 'gold' };
     case 'approved':
       return { label: 'Approved (Scheduled)', tone: 'emerald' };
     case 'active':
