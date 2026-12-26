@@ -1,0 +1,9 @@
+User-agent: *
+Allow: /
+Disallow: /admin
+Disallow: /auth
+Disallow: /profile
+Disallow: /you
+Disallow: /account
+
+Sitemap: https://marufappstore.vercel.app/sitemap.xml
