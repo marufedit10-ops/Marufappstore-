@@ -193,6 +193,8 @@
         "targetType": { "type": "string", "enum": ["app", "developer", "report", "settings", "user", "notification", "promotion"] },
         "targetId": { "type": "string", "minLength": 1, "maxLength": 128 },
         "summary": { "type": "string", "minLength": 2, "maxLength": 400 },
+        "result": { "type": "string", "enum": ["success", "denied", "warning"] },
+        "metadata": { "type": "object" },
         "createdAt": { "type": "string", "maxLength": 64 }
       },
       "required": ["id", "actorId", "actorName", "action", "targetType", "targetId", "summary", "createdAt"]
@@ -203,6 +205,8 @@
       "type": "object",
       "properties": {
         "blockedDomains": { "type": "array" },
+        "allowedDownloadDomains": { "type": "array" },
+        "enforceDownloadAllowlist": { "type": "boolean" },
         "submissionsOpen": { "type": "boolean" },
         "announcementBanner": { "type": "string", "maxLength": 240 },
         "maintenanceMode": { "type": "boolean" },

@@ -3,6 +3,7 @@ import { useLocation } from 'react-router-dom';
 import { BRAND } from '../config/brand';
 import { useStore } from '../contexts/StoreContext';
 import { AboutAppSection } from '../components/brand/AboutAppSection';
+import { toSafeHref, toSafeMailto } from '../utils/urlValidator';
 
 export function PolicyPage() {
   const { settings } = useStore();
@@ -135,32 +136,32 @@ export function PolicyPage() {
             </p>
           </div>
 
-          {(settings.supportEmail?.trim() || settings.officialWebsite?.trim()) && (
+          {(toSafeMailto(settings.supportEmail) || toSafeHref(settings.officialWebsite)) && (
             <div className="space-y-1.5">
               <h3 className="text-sm font-semibold text-[#F5F5F7]">11. Privacy Contact</h3>
               <p>
-                {settings.supportEmail?.trim() ? (
+                {toSafeMailto(settings.supportEmail) ? (
                   <>
                     Email:{' '}
                     <a
-                      href={`mailto:${settings.supportEmail.trim()}`}
+                      href={toSafeMailto(settings.supportEmail)}
                       className="text-[#F4CF6A] hover:underline"
                     >
-                      {settings.supportEmail.trim()}
+                      {settings.supportEmail?.trim()}
                     </a>
                   </>
                 ) : null}
-                {settings.supportEmail?.trim() && settings.officialWebsite?.trim() ? ' · ' : null}
-                {settings.officialWebsite?.trim() ? (
+                {toSafeMailto(settings.supportEmail) && toSafeHref(settings.officialWebsite) ? ' · ' : null}
+                {toSafeHref(settings.officialWebsite) ? (
                   <>
                     Website:{' '}
                     <a
-                      href={settings.officialWebsite.trim()}
+                      href={toSafeHref(settings.officialWebsite)}
                       target="_blank"
                       rel="noopener noreferrer"
                       className="text-[#F4CF6A] hover:underline"
                     >
-                      {settings.officialWebsite.trim()}
+                      {settings.officialWebsite?.trim()}
                     </a>
                   </>
                 ) : null}

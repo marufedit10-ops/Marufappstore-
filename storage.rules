@@ -1,6 +1,6 @@
 rules_version = '2';
 
-// MARUF APP STORE — Reference Firebase Storage Security Rules
+// MARUF APP STORE — Hardened Reference Firebase Storage Security Rules
 // NOTE: This application currently uses external HTTPS URLs only and does NOT store APK files
 // or initialize Firebase Storage on the client. Deploy these rules in Firebase Console if you
 // ever enable Storage for image assets (icons, banners, screenshots).
@@ -11,8 +11,12 @@ service firebase.storage {
       allow read, write: if false;
     }
 
-    function isSignedIn() {
-      return request.auth != null;
+    function isVerifiedUser() {
+      return request.auth != null && request.auth.token.email_verified == true;
+    }
+
+    function isSafeImageName(fileName) {
+      return fileName.matches('^[a-zA-Z0-9][a-zA-Z0-9_\\-]{0,63}\\.(png|jpg|jpeg|webp|avif)$');
     }
 
     function isAllowedImage() {
@@ -22,22 +26,30 @@ service firebase.storage {
         && request.resource.contentType.matches('image/(png|jpeg|webp|avif)');
     }
 
-    // Public image assets uploaded by their owner (never APK binaries or executables)
+    // Public image assets uploaded only by their verified owner (never SVG, HTML, scripts, or executables)
     match /public/users/{uid}/{fileName} {
       allow read: if true;
-      allow create, update: if isSignedIn()
+      allow create: if isVerifiedUser()
         && request.auth.uid == uid
-        && fileName.matches('^[a-zA-Z0-9_\\-]+\\.(png|jpg|jpeg|webp|avif)$')
+        && isSafeImageName(fileName)
         && isAllowedImage();
-      allow delete: if isSignedIn() && request.auth.uid == uid;
+      allow update: if isVerifiedUser()
+        && request.auth.uid == uid
+        && isSafeImageName(fileName)
+        && isAllowedImage();
+      allow delete: if isVerifiedUser() && request.auth.uid == uid;
     }
 
-    // Explicitly block all APK/AAB/EXE uploads everywhere
-    match /{anyPath=**}.apk {
-      allow read, write: if false;
-    }
-    match /{anyPath=**}.aab {
-      allow read, write: if false;
-    }
+    // Explicitly deny executable, archive, script, and Android package uploads everywhere
+    match /{anyPath=**}.apk { allow read, write: if false; }
+    match /{anyPath=**}.aab { allow read, write: if false; }
+    match /{anyPath=**}.xapk { allow read, write: if false; }
+    match /{anyPath=**}.apks { allow read, write: if false; }
+    match /{anyPath=**}.exe { allow read, write: if false; }
+    match /{anyPath=**}.sh { allow read, write: if false; }
+    match /{anyPath=**}.js { allow read, write: if false; }
+    match /{anyPath=**}.svg { allow read, write: if false; }
+    match /{anyPath=**}.html { allow read, write: if false; }
+    match /{anyPath=**}.zip { allow read, write: if false; }
   }
 }

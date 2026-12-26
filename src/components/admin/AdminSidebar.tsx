@@ -20,6 +20,7 @@ import {
   Megaphone,
   CreditCard,
   Activity,
+  ShieldCheck,
 } from 'lucide-react';
 import { MarufLogoMark } from '../brand/MarufLogoMark';
 
@@ -36,6 +37,7 @@ export type AdminSectionId =
   | 'reviews'
   | 'reports'
   | 'notifications'
+  | 'security-monitor'
   | 'firebase-monitor'
   | 'settings'
   | 'maintenance';
@@ -88,6 +90,7 @@ export function AdminSidebar({
     { id: 'reviews', label: 'Reviews', icon: MessageSquareText },
     { id: 'reports', label: 'Reports', icon: ShieldAlert, badge: badges.openReports },
     { id: 'notifications', label: 'Notifications', icon: Bell },
+    { id: 'security-monitor', label: 'Security Monitoring', icon: ShieldCheck },
     { id: 'firebase-monitor', label: 'Firebase Monitoring', icon: Activity, badge: badges.pendingDataRequests },
     { id: 'settings', label: 'Settings', icon: SlidersHorizontal },
     {

@@ -7,13 +7,130 @@ export interface UrlValidationResult {
   hostDomain?: string;
 }
 
+export type DownloadRiskLevel = 'low' | 'medium' | 'high';
+
+export interface DownloadLinkPolicyResult extends UrlValidationResult {
+  riskLevel: DownloadRiskLevel;
+  trustedByAllowlist: boolean;
+  warnings: string[];
+  suspiciousRedirectDetected: boolean;
+  punycodeDetected: boolean;
+}
+
 const IPV4_REGEX = /^\d{1,3}(\.\d{1,3}){3}$/;
+const DECIMAL_OR_HEX_IP_REGEX = /^(0x[0-9a-f]+|\d+)$/i;
+const OCTAL_IP_REGEX = /^0[0-7]*(\.0?[0-7]+){1,3}$/;
 const PACKAGE_NAME_REGEX = /^[a-zA-Z][a-zA-Z0-9_]*(\.[a-zA-Z0-9_]+)+$/;
 const SHA256_REGEX = /^[a-fA-F0-9]{64}$/;
+const EMAIL_REGEX = /^[^\s@<>()[\]\\,;:"']+@[^\s@<>()[\]\\,;:"']+\.[^\s@<>()[\]\\,;:"']{2,}$/;
+
+const DANGEROUS_DOWNLOAD_EXTENSIONS = [
+  '.exe',
+  '.msi',
+  '.bat',
+  '.cmd',
+  '.ps1',
+  '.vbs',
+  '.vbe',
+  '.sh',
+  '.bash',
+  '.js',
+  '.jse',
+  '.wsf',
+  '.hta',
+  '.scr',
+  '.pif',
+  '.reg',
+  '.jar',
+  '.php',
+  '.html',
+  '.htm',
+];
+
+const REDIRECT_PARAM_KEYS = new Set([
+  'url',
+  'redirect',
+  'redirect_uri',
+  'redirect_url',
+  'redir',
+  'goto',
+  'next',
+  'target',
+  'dest',
+  'destination',
+  'return',
+  'return_url',
+  'continue',
+  'link',
+  'forward',
+]);
+
+function matchesDomainList(host: string, domains: readonly string[]): boolean {
+  const normalizedHost = host.trim().toLowerCase();
+  for (const raw of domains) {
+    const d = raw.trim().toLowerCase().replace(/^\*\./, '');
+    if (d && (normalizedHost === d || normalizedHost.endsWith(`.${d}`))) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function safeDecode(value: string): string {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return value;
+  }
+}
+
+/**
+ * Inspects query parameters for suspicious open-redirect patterns or nested unsafe schemes.
+ */
+export function checkSuspiciousRedirectUrl(parsed: URL): string | null {
+  for (const [rawKey, rawVal] of parsed.searchParams.entries()) {
+    const key = rawKey.trim().toLowerCase();
+    const decodedOnce = safeDecode(rawVal).trim();
+    const decodedTwice = safeDecode(decodedOnce).trim();
+    const candidates = [decodedOnce, decodedTwice];
+
+    for (const candidate of candidates) {
+      const lower = candidate.toLowerCase();
+      if (
+        lower.startsWith('javascript:') ||
+        lower.startsWith('data:') ||
+        lower.startsWith('vbscript:') ||
+        lower.startsWith('file:') ||
+        lower.startsWith('intent:') ||
+        lower.startsWith('market:')
+      ) {
+        return `Suspicious nested URI scheme detected in query parameter "${rawKey}".`;
+      }
+      if (REDIRECT_PARAM_KEYS.has(key)) {
+        if (lower.startsWith('http://')) {
+          return `Insecure HTTP redirect target detected in parameter "${rawKey}".`;
+        }
+        if (lower.startsWith('https://') || lower.startsWith('//')) {
+          try {
+            const nested = new URL(lower.startsWith('//') ? `https:${lower}` : lower);
+            const nestedHost = nested.hostname.toLowerCase();
+            if (nestedHost && nestedHost !== parsed.hostname.toLowerCase()) {
+              return `External redirect parameter "${rawKey}" forwards to a different host (${nestedHost}).`;
+            }
+          } catch {
+            return `Malformed redirect target detected in parameter "${rawKey}".`;
+          }
+        }
+      }
+    }
+  }
+  return null;
+}
 
 /**
  * Validates external download and website URLs.
- * Enforces HTTPS, rejects credentials, raw IPs, local hosts, and blocked URL shorteners.
+ * Enforces HTTPS, default port, rejects credentials, raw/encoded IPs, local hosts,
+ * dangerous executable extensions, and blocked URL shorteners.
  */
 export function validateExternalUrl(
   rawUrl: string,
@@ -45,32 +162,133 @@ export function validateExternalUrl(
     return { valid: false, error: 'URLs with embedded credentials are not allowed.' };
   }
 
+  if (parsed.port && parsed.port !== '443') {
+    return { valid: false, error: 'Non-standard network ports are not allowed on external URLs.' };
+  }
+
   const host = parsed.hostname.toLowerCase();
-  if (!host || !host.includes('.') || host === 'localhost' || host.endsWith('.local')) {
+  if (!host || !host.includes('.') || host === 'localhost' || host.endsWith('.local') || host.endsWith('.internal')) {
     return { valid: false, error: 'Enter a valid public domain name.' };
   }
 
-  if (IPV4_REGEX.test(host) || host.startsWith('[')) {
-    return { valid: false, error: 'Raw IP addresses are not permitted as download sources.' };
+  if (
+    IPV4_REGEX.test(host) ||
+    host.startsWith('[') ||
+    DECIMAL_OR_HEX_IP_REGEX.test(host) ||
+    OCTAL_IP_REGEX.test(host)
+  ) {
+    return { valid: false, error: 'Raw or encoded IP addresses are not permitted as download sources.' };
   }
 
-  const blockedSet = new Set(
-    [...DEFAULT_BLOCKED_DOMAINS, ...extraBlockedDomains].map((d) => d.trim().toLowerCase()),
-  );
+  if (
+    matchesDomainList(host, DEFAULT_BLOCKED_DOMAINS) ||
+    matchesDomainList(host, extraBlockedDomains)
+  ) {
+    return {
+      valid: false,
+      error: `Shortened or blocked domain "${host}" is not allowed. Use the direct official source URL.`,
+    };
+  }
 
-  for (const blocked of blockedSet) {
-    if (blocked && (host === blocked || host.endsWith(`.${blocked}`))) {
-      return {
-        valid: false,
-        error: `Shortened or blocked domain "${host}" is not allowed. Use the direct official source URL.`,
-      };
-    }
+  const lowerPath = parsed.pathname.toLowerCase();
+  const matchedDangerousExt = DANGEROUS_DOWNLOAD_EXTENSIONS.find((ext) => lowerPath.endsWith(ext));
+  if (matchedDangerousExt) {
+    return {
+      valid: false,
+      error: `Links pointing directly to "${matchedDangerousExt}" executable or script files are blocked.`,
+    };
   }
 
   return {
     valid: true,
     normalizedUrl: parsed.toString(),
     hostDomain: host,
+  };
+}
+
+/**
+ * Evaluates an external APK download link against blocklists, optional Admin allowlist,
+ * redirect-parameter heuristics, and punycode/IDN homograph checks.
+ * Never claims an APK is malware-free.
+ */
+export function evaluateDownloadLinkPolicy(
+  rawUrl: string,
+  extraBlockedDomains: readonly string[] = [],
+  allowedDomains: readonly string[] = [],
+  enforceAllowlist = false,
+): DownloadLinkPolicyResult {
+  const base = validateExternalUrl(rawUrl, extraBlockedDomains);
+  if (!base.valid || !base.normalizedUrl || !base.hostDomain) {
+    return {
+      ...base,
+      riskLevel: 'high',
+      trustedByAllowlist: false,
+      warnings: base.error ? [base.error] : ['URL failed security validation.'],
+      suspiciousRedirectDetected: false,
+      punycodeDetected: false,
+    };
+  }
+
+  const parsed = new URL(base.normalizedUrl);
+  const warnings: string[] = [];
+  let suspiciousRedirectDetected = false;
+  let punycodeDetected = false;
+  let riskLevel: DownloadRiskLevel = 'low';
+
+  const redirectWarning = checkSuspiciousRedirectUrl(parsed);
+  if (redirectWarning) {
+    suspiciousRedirectDetected = true;
+    warnings.push(redirectWarning);
+    riskLevel = 'high';
+  }
+
+  if (base.hostDomain.includes('xn--')) {
+    punycodeDetected = true;
+    warnings.push('Internationalized (punycode) domain detected. Double-check the publisher hostname.');
+    if (riskLevel === 'low') riskLevel = 'medium';
+  }
+
+  const cleanAllowlist = allowedDomains.map((d) => d.trim().toLowerCase()).filter(Boolean);
+  const trustedByAllowlist = cleanAllowlist.length > 0 && matchesDomainList(base.hostDomain, cleanAllowlist);
+
+  if (cleanAllowlist.length > 0 && !trustedByAllowlist) {
+    if (enforceAllowlist) {
+      return {
+        valid: false,
+        error: `Domain "${base.hostDomain}" is not on the Admin-approved download domain allowlist.`,
+        normalizedUrl: base.normalizedUrl,
+        hostDomain: base.hostDomain,
+        riskLevel: 'high',
+        trustedByAllowlist: false,
+        warnings: [
+          ...warnings,
+          `Domain "${base.hostDomain}" is outside the enforced Admin allowlist.`,
+        ],
+        suspiciousRedirectDetected,
+        punycodeDetected,
+      };
+    }
+    warnings.push(
+      `External host "${base.hostDomain}" is not on the Admin-verified domain list. Verify the publisher before installing.`,
+    );
+    if (riskLevel === 'low') riskLevel = 'medium';
+  }
+
+  if (cleanAllowlist.length === 0 && riskLevel === 'low') {
+    warnings.push(
+      'External links are checked for HTTPS format and policy rules only. Files are not malware-scanned by this store.',
+    );
+  }
+
+  return {
+    valid: true,
+    normalizedUrl: base.normalizedUrl,
+    hostDomain: base.hostDomain,
+    riskLevel,
+    trustedByAllowlist,
+    warnings,
+    suspiciousRedirectDetected,
+    punycodeDetected,
   };
 }
 
@@ -120,6 +338,8 @@ export function validateImageUrl(
     '.apk',
     '.xapk',
     '.apks',
+    '.aab',
+    '.svg',
     '.exe',
     '.msi',
     '.zip',
@@ -137,7 +357,7 @@ export function validateImageUrl(
   if (forbiddenExtensions.some((ext) => pathname.endsWith(ext))) {
     return {
       valid: false,
-      error: `${label}: URL points to an unsupported or executable file type instead of an image.`,
+      error: `${label}: URL points to an unsupported or potentially unsafe file type instead of a raster image.`,
     };
   }
 
@@ -164,10 +384,22 @@ export function toSafeHref(rawUrl?: string | null): string | undefined {
     const parsed = new URL(trimmed);
     if (parsed.protocol !== 'https:') return undefined;
     if (parsed.username || parsed.password) return undefined;
+    if (parsed.port && parsed.port !== '443') return undefined;
     return parsed.toString();
   } catch {
     return undefined;
   }
+}
+
+/**
+ * Validates an email address before constructing a mailto: href, blocking header injection.
+ */
+export function toSafeMailto(rawEmail?: string | null): string | undefined {
+  if (!rawEmail || typeof rawEmail !== 'string') return undefined;
+  const trimmed = rawEmail.trim();
+  if (!trimmed || trimmed.length > 160 || !EMAIL_REGEX.test(trimmed)) return undefined;
+  if (/[\r\n?&#]/.test(trimmed)) return undefined;
+  return `mailto:${trimmed}`;
 }
 
 /**
@@ -182,4 +414,3 @@ export function toSafeInternalPath(rawPath?: string | null): string | undefined 
   }
   return trimmed;
 }
-

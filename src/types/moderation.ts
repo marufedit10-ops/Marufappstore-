@@ -30,6 +30,8 @@ export interface AuditLog {
   targetType: 'app' | 'developer' | 'report' | 'settings' | 'user' | 'notification' | 'promotion';
   targetId: string;
   summary: string;
+  result?: 'success' | 'denied' | 'warning';
+  metadata?: Record<string, string | number | boolean>;
   createdAt: string;
 }
 
@@ -46,6 +48,8 @@ export type DiscoverySortOption = 'popular' | 'rating' | 'recent';
 
 export interface PlatformSettings {
   blockedDomains: string[];
+  allowedDownloadDomains?: string[];
+  enforceDownloadAllowlist?: boolean;
   submissionsOpen: boolean;
   announcementBanner: string;
   maintenanceMode?: boolean;

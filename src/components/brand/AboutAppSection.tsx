@@ -4,7 +4,7 @@ import { ExternalLink, Globe, Mail } from 'lucide-react';
 import { BRAND } from '../../config/brand';
 import { useStore } from '../../contexts/StoreContext';
 import { getConfiguredSupportEmail, getInstalledAppVersion } from '../../utils/appVersion';
-import { toSafeHref } from '../../utils/urlValidator';
+import { toSafeHref, toSafeMailto } from '../../utils/urlValidator';
 import { MarufLogoMark } from './MarufLogoMark';
 
 interface AboutAppSectionProps {
@@ -108,13 +108,13 @@ export function AboutAppSection({ variant, isAdmin = false }: AboutAppSectionPro
         </div>
       )}
 
-      {(supportEmail || officialWebsite) && (
+      {(toSafeMailto(supportEmail) || toSafeHref(officialWebsite)) && (
         <div className="rounded-2xl border border-white/[0.08] bg-white/[0.02] divide-y divide-white/[0.06] text-xs">
-          {supportEmail && (
+          {toSafeMailto(supportEmail) && (
             <div className="px-4 py-3 flex flex-wrap items-center justify-between gap-2">
               <span className="text-[#A8A8B3] font-medium">Official Contact</span>
               <a
-                href={`mailto:${supportEmail}`}
+                href={toSafeMailto(supportEmail)}
                 className="inline-flex items-center gap-1.5 text-[#F4CF6A] hover:underline font-medium break-all"
               >
                 <Mail className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
@@ -122,17 +122,17 @@ export function AboutAppSection({ variant, isAdmin = false }: AboutAppSectionPro
               </a>
             </div>
           )}
-          {officialWebsite && (
+          {toSafeHref(officialWebsite) && (
             <div className="px-4 py-3 flex flex-wrap items-center justify-between gap-2">
               <span className="text-[#A8A8B3] font-medium">Official Website</span>
               <a
-                href={officialWebsite}
+                href={toSafeHref(officialWebsite)}
                 target="_blank"
                 rel="noopener noreferrer"
                 className="inline-flex items-center gap-1.5 text-[#F4CF6A] hover:underline font-medium break-all"
               >
                 <Globe className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                <span>{officialWebsite.replace(/^https?:\/\//i, '')}</span>
+                <span>{(officialWebsite || '').replace(/^https?:\/\//i, '')}</span>
                 <ExternalLink className="w-3 h-3 shrink-0" aria-hidden="true" />
               </a>
             </div>

@@ -68,6 +68,7 @@ import { QuickAddAppModal } from '../../components/admin/QuickAddAppModal';
 import { AdminPromotionManagement } from '../../components/promotions/AdminPromotionManagement';
 import { AdminPaymentMethodsPanel } from '../../components/admin/AdminPaymentMethodsPanel';
 import { AdminFirebaseMonitorPanel } from '../../components/admin/AdminFirebaseMonitorPanel';
+import { AdminSecurityPanel } from '../../components/admin/AdminSecurityPanel';
 
 export function AdminDashboardPage() {
   const { user, authReady, signOut } = useAuth();
@@ -2771,6 +2772,11 @@ export function AdminDashboardPage() {
           {/* ==================== PAYMENT METHODS ==================== */}
           {section === 'payment-methods' && (
             <AdminPaymentMethodsPanel />
+          )}
+
+          {/* ==================== SECURITY MONITORING ==================== */}
+          {section === 'security-monitor' && (
+            <AdminSecurityPanel />
           )}
 
           {/* ==================== FIREBASE MONITORING ==================== */}

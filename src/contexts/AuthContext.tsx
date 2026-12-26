@@ -1,4 +1,4 @@
-import { createContext, useContext, useState, useEffect, useCallback, type ReactNode } from 'react';
+import { createContext, useContext, useState, useEffect, useCallback, useRef, type ReactNode } from 'react';
 import {
   onAuthStateChanged,
   signInWithEmailAndPassword,
@@ -6,6 +6,11 @@ import {
   signInWithPopup,
   GoogleAuthProvider,
   sendEmailVerification,
+  sendPasswordResetEmail,
+  reauthenticateWithPopup,
+  reauthenticateWithCredential,
+  EmailAuthProvider,
+  multiFactor,
   signOut as firebaseSignOut,
   updateProfile,
 } from 'firebase/auth';
@@ -19,17 +24,30 @@ import {
   testFirestoreConnection,
 } from '../config/firebase';
 import type { UserProfile } from '../types/user';
+import {
+  createActionRateLimiter,
+  mapAuthErrorMessage,
+  recordLocalSecurityEvent,
+  validateStrongPassword,
+} from '../utils/securityAudit';
 
 const ADMIN_EMAIL = 'marufonrage8@gmail.com';
+const LOGIN_RATE_LIMITER = createActionRateLimiter(5, 60_000);
+const RESET_RATE_LIMITER = createActionRateLimiter(3, 120_000);
 
 interface AuthContextValue {
   user: UserProfile | null;
   authReady: boolean;
   loading: boolean;
   projectId: string;
+  mfaEnrolled: boolean;
+  authProviderIds: string[];
+  lastSignInTime: string | null;
   signIn: (email: string, password: string) => Promise<{ ok: boolean; error?: string }>;
   signUp: (name: string, email: string, password: string) => Promise<{ ok: boolean; error?: string }>;
   signInWithGoogle: () => Promise<{ ok: boolean; error?: string }>;
+  sendPasswordReset: (email: string) => Promise<{ ok: boolean; error?: string }>;
+  reauthenticateCurrentUser: (password?: string) => Promise<{ ok: boolean; error?: string }>;
   signOut: () => Promise<void>;
   resendVerificationEmail: () => Promise<{ ok: boolean; error?: string }>;
   refreshProfile: (updated: UserProfile) => void;
@@ -37,9 +55,38 @@ interface AuthContextValue {
 
 const AuthContext = createContext<AuthContextValue | null>(null);
 
+async function writeAdminAuthAudit(
+  uid: string,
+  displayName: string,
+  action: string,
+  summary: string,
+  result: 'success' | 'warning' = 'success',
+): Promise<void> {
+  try {
+    const id = `aud-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
+    await setDoc(doc(firebaseDb, 'auditLogs', id), {
+      id,
+      actorId: uid,
+      actorName: (displayName || 'Admin').slice(0, 80),
+      action,
+      targetType: 'user',
+      targetId: uid,
+      summary: summary.slice(0, 400),
+      result,
+      createdAt: new Date().toISOString(),
+    });
+  } catch {
+    // Non-fatal if rules reject or network is momentarily unavailable
+  }
+}
+
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<UserProfile | null>(null);
   const [authReady, setAuthReady] = useState(false);
+  const [mfaEnrolled, setMfaEnrolled] = useState(false);
+  const [authProviderIds, setAuthProviderIds] = useState<string[]>([]);
+  const [lastSignInTime, setLastSignInTime] = useState<string | null>(null);
+  const loggedAdminSessionUidRef = useRef<string | null>(null);
 
   useEffect(() => {
     void testFirestoreConnection();
@@ -47,14 +94,27 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     const unsubscribe = onAuthStateChanged(firebaseAuth, async (fbUser) => {
       if (!fbUser) {
         setUser(null);
+        setMfaEnrolled(false);
+        setAuthProviderIds([]);
+        setLastSignInTime(null);
+        loggedAdminSessionUidRef.current = null;
         setAuthReady(true);
         return;
+      }
+
+      setAuthProviderIds(fbUser.providerData.map((p) => p.providerId));
+      setLastSignInTime(fbUser.metadata?.lastSignInTime || null);
+      try {
+        setMfaEnrolled(multiFactor(fbUser).enrolledFactors.length > 0);
+      } catch {
+        setMfaEnrolled(false);
       }
 
       const path = `users/${fbUser.uid}`;
       try {
         const ref = doc(firebaseDb, 'users', fbUser.uid);
         const snap = await getDoc(ref);
+        let activeProfile: UserProfile;
         if (snap.exists()) {
           const data = snap.data() as UserProfile;
           // Ensure verified bootstrapped admin retains admin role in UI state.
@@ -67,9 +127,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
               updatedAt: new Date().toISOString(),
             };
             await setDoc(ref, promoted);
-            setUser(promoted);
+            activeProfile = promoted;
           } else {
-            setUser(data);
+            activeProfile = data;
           }
         } else {
           const now = new Date().toISOString();
@@ -86,13 +146,32 @@ export function AuthProvider({ children }: { children: ReactNode }) {
             updatedAt: now,
           };
           await setDoc(ref, profile);
-          setUser(profile);
+          activeProfile = profile;
+        }
+        setUser(activeProfile);
+
+        // Track admin sign-in events once per session start
+        if (activeProfile.role === 'admin' && loggedAdminSessionUidRef.current !== fbUser.uid) {
+          loggedAdminSessionUidRef.current = fbUser.uid;
+          recordLocalSecurityEvent({
+            kind: 'auth.admin_signin',
+            actorId: fbUser.uid,
+            actorLabel: activeProfile.displayName,
+            result: 'success',
+            summary: `Admin session active for ${activeProfile.email || fbUser.uid}.`,
+          });
+          void writeAdminAuthAudit(
+            fbUser.uid,
+            activeProfile.displayName,
+            'auth.admin_signin',
+            `Admin signed in (${fbUser.providerData.map((p) => p.providerId).join(', ') || 'session'}).`,
+            'success',
+          );
         }
       } catch (error) {
         try {
           handleFirestoreError(error, OperationType.GET, path);
         } catch {
-          // Keep user null safely if profile cannot be read yet.
           setUser(null);
         }
       } finally {
@@ -106,18 +185,25 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const signInWithGoogle = useCallback(async () => {
     try {
       const provider = new GoogleAuthProvider();
-      await signInWithPopup(firebaseAuth, provider);
+      provider.setCustomParameters({ prompt: 'select_account' });
+      const cred = await signInWithPopup(firebaseAuth, provider);
+      recordLocalSecurityEvent({
+        kind: 'auth.signin_success',
+        actorId: cred.user.uid,
+        actorLabel: cred.user.displayName || cred.user.email || 'Google user',
+        result: 'success',
+        summary: 'Signed in via Google OAuth.',
+      });
       return { ok: true };
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Google Sign-In was cancelled or failed.';
-      if (msg.includes('unauthorized-domain')) {
-        const host = typeof window !== 'undefined' ? window.location.hostname : 'this domain';
-        return {
-          ok: false,
-          error: `Domain "${host}" is not authorized for Google Sign-In yet. Add "${host}" in Firebase Console → marufappstore → Authentication → Settings → Authorized domains.`,
-        };
-      }
-      return { ok: false, error: msg };
+      recordLocalSecurityEvent({
+        kind: 'auth.signin_failed',
+        actorId: 'anonymous',
+        actorLabel: 'Google Sign-In',
+        result: 'warning',
+        summary: 'Google Sign-In attempt failed or was cancelled.',
+      });
+      return { ok: false, error: mapAuthErrorMessage(err, 'Google Sign-In was cancelled or failed.') };
     }
   }, []);
 
@@ -126,19 +212,42 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     if (!cleanEmail || !password) {
       return { ok: false, error: 'Enter both email and password.' };
     }
+    const check = LOGIN_RATE_LIMITER.check(cleanEmail);
+    if (!check.allowed) {
+      recordLocalSecurityEvent({
+        kind: 'auth.rate_limited',
+        actorId: 'anonymous',
+        actorLabel: cleanEmail.slice(0, 64),
+        result: 'denied',
+        summary: `Login throttled in browser for ${cleanEmail.slice(0, 64)} (retry in ${check.retryAfterSec}s).`,
+      });
+      return {
+        ok: false,
+        error: `Too many failed attempts. Please wait ${check.retryAfterSec} seconds and try again.`,
+      };
+    }
+
     try {
-      await signInWithEmailAndPassword(firebaseAuth, cleanEmail, password);
+      const cred = await signInWithEmailAndPassword(firebaseAuth, cleanEmail, password);
+      LOGIN_RATE_LIMITER.reset(cleanEmail);
+      recordLocalSecurityEvent({
+        kind: 'auth.signin_success',
+        actorId: cred.user.uid,
+        actorLabel: cred.user.displayName || cleanEmail,
+        result: 'success',
+        summary: 'Signed in with email and password.',
+      });
       return { ok: true };
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Unable to sign in.';
-      if (msg.includes('operation-not-allowed')) {
-        return {
-          ok: false,
-          error:
-            'Email/Password sign-in is not enabled yet in Firebase Console. Use Google Sign-In above, or enable Email/Password under Authentication → Sign-in method.',
-        };
-      }
-      return { ok: false, error: msg };
+      LOGIN_RATE_LIMITER.record(cleanEmail);
+      recordLocalSecurityEvent({
+        kind: 'auth.signin_failed',
+        actorId: 'anonymous',
+        actorLabel: cleanEmail.slice(0, 64),
+        result: 'denied',
+        summary: `Failed email sign-in attempt for ${cleanEmail.slice(0, 64)}.`,
+      });
+      return { ok: false, error: mapAuthErrorMessage(err, 'Invalid email or password.') };
     }
   }, []);
 
@@ -151,8 +260,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     if (!cleanEmail.includes('@')) {
       return { ok: false, error: 'Enter a valid email address.' };
     }
-    if (password.length < 6) {
-      return { ok: false, error: 'Password must be at least 6 characters.' };
+    const pwCheck = validateStrongPassword(password);
+    if (!pwCheck.valid) {
+      return { ok: false, error: pwCheck.error || 'Choose a stronger password.' };
     }
 
     try {
@@ -174,22 +284,99 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       setUser(profile);
       return { ok: true };
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Unable to create account.';
-      if (msg.includes('operation-not-allowed')) {
+      return { ok: false, error: mapAuthErrorMessage(err, 'Unable to create account.') };
+    }
+  }, []);
+
+  const sendPasswordReset = useCallback(async (email: string) => {
+    const cleanEmail = email.trim().toLowerCase();
+    if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+      return { ok: false, error: 'Enter a valid email address to reset your password.' };
+    }
+    const check = RESET_RATE_LIMITER.record(cleanEmail);
+    if (!check.allowed) {
+      return {
+        ok: false,
+        error: `Reset email recently requested. Please wait ${check.retryAfterSec} seconds.`,
+      };
+    }
+    try {
+      await sendPasswordResetEmail(firebaseAuth, cleanEmail);
+      recordLocalSecurityEvent({
+        kind: 'auth.password_reset_requested',
+        actorId: 'anonymous',
+        actorLabel: cleanEmail.slice(0, 64),
+        result: 'success',
+        summary: `Password reset email requested for ${cleanEmail.slice(0, 64)}.`,
+      });
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, error: mapAuthErrorMessage(err, 'Unable to send reset email right now.') };
+    }
+  }, []);
+
+  const reauthenticateCurrentUser = useCallback(async (password?: string) => {
+    const current = firebaseAuth.currentUser;
+    if (!current) return { ok: false, error: 'Sign in required.' };
+
+    const providers = current.providerData.map((p) => p.providerId);
+    try {
+      if (password && current.email && providers.includes('password')) {
+        const credential = EmailAuthProvider.credential(current.email, password);
+        await reauthenticateWithCredential(current, credential);
+      } else if (providers.includes('google.com')) {
+        const provider = new GoogleAuthProvider();
+        provider.setCustomParameters({ prompt: 'select_account' });
+        await reauthenticateWithPopup(current, provider);
+      } else {
         return {
           ok: false,
-          error:
-            'Email/Password signup is not enabled yet in Firebase Console. Use Google Sign-In above, or enable Email/Password under Authentication → Sign-in method.',
+          error: 'Enter your current password to re-authenticate before continuing.',
         };
       }
-      return { ok: false, error: msg };
+      recordLocalSecurityEvent({
+        kind: 'auth.reauth_success',
+        actorId: current.uid,
+        actorLabel: current.displayName || current.email || 'User',
+        result: 'success',
+        summary: 'User re-authenticated for sensitive operation.',
+      });
+      return { ok: true };
+    } catch (err) {
+      recordLocalSecurityEvent({
+        kind: 'auth.reauth_failed',
+        actorId: current.uid,
+        actorLabel: current.displayName || current.email || 'User',
+        result: 'denied',
+        summary: 'Re-authentication failed for sensitive operation.',
+      });
+      return { ok: false, error: mapAuthErrorMessage(err, 'Re-authentication failed. Please try again.') };
     }
   }, []);
 
   const signOut = useCallback(async () => {
+    const current = firebaseAuth.currentUser;
+    if (current) {
+      recordLocalSecurityEvent({
+        kind: 'auth.signout',
+        actorId: current.uid,
+        actorLabel: user?.displayName || current.email || 'User',
+        result: 'success',
+        summary: 'User signed out.',
+      });
+      if (user?.role === 'admin') {
+        await writeAdminAuthAudit(
+          current.uid,
+          user.displayName,
+          'auth.admin_signout',
+          'Admin signed out of console session.',
+          'success',
+        );
+      }
+    }
     await firebaseSignOut(firebaseAuth);
     setUser(null);
-  }, []);
+  }, [user]);
 
   const resendVerificationEmail = useCallback(async () => {
     const current = firebaseAuth.currentUser;
@@ -201,7 +388,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     } catch (err) {
       return {
         ok: false,
-        error: err instanceof Error ? err.message : 'Unable to send verification email right now.',
+        error: mapAuthErrorMessage(err, 'Unable to send verification email right now.'),
       };
     }
   }, []);
@@ -217,9 +404,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         authReady,
         loading: !authReady,
         projectId: firebaseProjectId,
+        mfaEnrolled,
+        authProviderIds,
+        lastSignInTime,
         signIn,
         signUp,
         signInWithGoogle,
+        sendPasswordReset,
+        reauthenticateCurrentUser,
         signOut,
         resendVerificationEmail,
         refreshProfile,

@@ -1,6 +1,7 @@
 import { initializeApp, getApps, type FirebaseApp } from 'firebase/app';
 import { getAuth, type Auth } from 'firebase/auth';
 import { getFirestore, doc, getDocFromServer, type Firestore } from 'firebase/firestore';
+import { initializeAppCheck, ReCaptchaV3Provider, type AppCheck } from 'firebase/app-check';
 import appletConfig from '../../firebase-applet-config.json';
 
 /**
@@ -33,6 +34,26 @@ export const firebaseApp = appInstance;
 export const firebaseAuth: Auth = getAuth(appInstance);
 export const firebaseDb: Firestore = getFirestore(appInstance, firestoreDatabaseId);
 
+// Optional Firebase App Check initialization (non-breaking when site key is not configured yet).
+const recaptchaSiteKey =
+  (import.meta.env?.VITE_RECAPTCHA_SITE_KEY as string | undefined)?.trim() || '';
+
+let appCheckInstance: AppCheck | null = null;
+if (typeof window !== 'undefined' && recaptchaSiteKey) {
+  try {
+    appCheckInstance = initializeAppCheck(appInstance, {
+      provider: new ReCaptchaV3Provider(recaptchaSiteKey),
+      isTokenAutoRefreshEnabled: true,
+    });
+  } catch {
+    // Do not break app load if App Check fails before Console registration is finished.
+    appCheckInstance = null;
+  }
+}
+
+export const isAppCheckInitialized = Boolean(appCheckInstance);
+export const isAppCheckConfigured = Boolean(recaptchaSiteKey);
+
 export enum OperationType {
   CREATE = 'create',
   UPDATE = 'update',
@@ -48,14 +69,10 @@ export interface FirestoreErrorInfo {
   path: string | null;
   authInfo: {
     userId?: string | null;
-    email?: string | null;
     emailVerified?: boolean | null;
     isAnonymous?: boolean | null;
     tenantId?: string | null;
-    providerInfo?: {
-      providerId?: string | null;
-      email?: string | null;
-    }[];
+    providerIds?: string[];
   };
 }
 
@@ -69,15 +86,11 @@ export function handleFirestoreError(
     error: error instanceof Error ? error.message : String(error),
     authInfo: {
       userId: currentUser?.uid ?? null,
-      email: currentUser?.email ?? null,
       emailVerified: currentUser?.emailVerified ?? null,
       isAnonymous: currentUser?.isAnonymous ?? null,
       tenantId: currentUser?.tenantId ?? null,
-      providerInfo:
-        currentUser?.providerData?.map((provider) => ({
-          providerId: provider.providerId,
-          email: provider.email,
-        })) || [],
+      providerIds:
+        currentUser?.providerData?.map((provider) => provider.providerId) || [],
     },
     operationType,
     path,

@@ -4,6 +4,7 @@ import {
   ArrowLeft,
   ExternalLink,
   ShieldCheck,
+  ShieldAlert,
   Copy,
   Check,
   AlertTriangle,
@@ -12,7 +13,7 @@ import {
 } from 'lucide-react';
 import { useStore } from '../contexts/StoreContext';
 import { useToast } from '../contexts/ToastContext';
-import { validateExternalUrl } from '../utils/urlValidator';
+import { evaluateDownloadLinkPolicy, toSafeHref } from '../utils/urlValidator';
 import { AppIconTile } from '../components/apps/AppIconTile';
 import { RecommendedAppsShelf } from '../components/apps/RecommendedAppsShelf';
 
@@ -27,22 +28,28 @@ export function OutboundRedirectPage() {
   const [clicked, setClicked] = useState(false);
   const [launching, setLaunching] = useState(false);
   const [checkState, setCheckState] = useState<CheckState>('checking');
-  const [checkNote, setCheckNote] = useState('Checking destination URL format and reachability...');
+  const [checkNote, setCheckNote] = useState('Checking destination URL format and policy rules...');
 
   const app = apps.find((a) => a.slug === slug && a.status === 'published');
-  const safety = app
-    ? validateExternalUrl(app.externalDownload.url, settings.blockedDomains)
+  const policy = app
+    ? evaluateDownloadLinkPolicy(
+        app.externalDownload.url,
+        settings.blockedDomains,
+        settings.allowedDownloadDomains || [],
+        Boolean(settings.enforceDownloadAllowlist),
+      )
     : null;
+  const safeDownloadHref = toSafeHref(policy?.normalizedUrl);
 
   const verifyDestination = useCallback(async () => {
-    if (!app || !safety) return;
-    if (!safety.valid || !safety.normalizedUrl) {
+    if (!app || !policy) return;
+    if (!policy.valid || !policy.normalizedUrl || !safeDownloadHref) {
       setCheckState('blocked');
-      setCheckNote(safety.error || 'This destination URL failed security validation.');
+      setCheckNote(policy.error || 'This destination URL failed security validation.');
       return;
     }
 
-    const targetUrl = safety.normalizedUrl;
+    const targetUrl = policy.normalizedUrl;
     setCheckState('checking');
     setCheckNote(`Verifying reachability of ${app.externalDownload.hostDomain}...`);
 
@@ -57,7 +64,7 @@ export function OutboundRedirectPage() {
       });
       setCheckState('ready');
       setCheckNote(
-        'HTTPS format verified and host responded. Cross-origin rules prevent inspecting third-party HTTP status codes or download byte progress inside this app.',
+        'HTTPS format verified and host responded. Cross-origin rules prevent inspecting third-party HTTP status codes, redirects, or file contents inside this app.',
       );
     } catch {
       setCheckState('unreachable');
@@ -67,13 +74,13 @@ export function OutboundRedirectPage() {
     } finally {
       window.clearTimeout(timer);
     }
-  }, [app?.id, app?.externalDownload.hostDomain, safety?.valid, safety?.normalizedUrl, safety?.error]);
+  }, [app?.id, app?.externalDownload.hostDomain, policy?.valid, policy?.normalizedUrl, policy?.error, safeDownloadHref]);
 
   useEffect(() => {
     void verifyDestination();
   }, [verifyDestination]);
 
-  if (!app || !safety) {
+  if (!app || !policy) {
     return (
       <div className="max-w-[720px] mx-auto px-4 sm:px-6 pt-16 text-center space-y-5">
         <h1 className="text-2xl font-semibold text-[#F7F7FA]">Redirect unavailable</h1>
@@ -109,7 +116,7 @@ export function OutboundRedirectPage() {
   };
 
   const handleContinue = () => {
-    if (!safety.valid) return;
+    if (!policy.valid || !safeDownloadHref) return;
     setLaunching(true);
     if (!clicked) {
       recordDownloadClick(app);
@@ -123,159 +130,199 @@ export function OutboundRedirectPage() {
     <div className="max-w-[760px] mx-auto px-3.5 sm:px-6 pt-4 sm:pt-14 space-y-5 sm:space-y-8 page-enter">
       <div>
         <Link
-        to={`/apps/${app.slug}`}
-        className="inline-flex items-center gap-1.5 sm:gap-2 text-[11px] sm:text-xs font-medium text-[#A8A8B3] hover:text-[#F7F7FA] mb-3.5 sm:mb-6 transition-colors"
-      >
-        <ArrowLeft className="w-3.5 h-3.5" />
-        <span>Back to {app.name}</span>
-      </Link>
-
-      <div className="glass-panel rounded-[20px] sm:rounded-3xl p-4 sm:p-10 space-y-4 sm:space-y-6">
-        <div className="flex items-center gap-3 sm:gap-4">
-          <AppIconTile
-            glyph={app.iconGlyph}
-            iconUrl={app.iconUrl}
-            name={app.name}
-            size="lg"
-            goldAccent
-          />
-          <div className="min-w-0">
-            <p className="text-[11px] sm:text-xs font-medium text-[#F4CF6A]">Smart Download Handoff</p>
-            <h1 className="text-lg sm:text-2xl font-semibold text-[#F7F7FA] truncate">{app.name}</h1>
-            <p className="text-[11px] sm:text-xs text-[#A8A8B3] font-mono">
-              v{app.currentVersion.versionName}
-              {showVerifiedSize ? ` · ${app.currentVersion.fileSizeLabel} (verified)` : ''}
-            </p>
-          </div>
-        </div>
-
-        <div className="liquid-divider" />
-
-        {/* Verification & Reachability Status */}
-        <div
-          className={`rounded-2xl border p-4 space-y-2.5 ${
-            checkState === 'blocked'
-              ? 'border-rose-400/35 bg-rose-500/10'
-              : checkState === 'unreachable'
-                ? 'border-amber-400/35 bg-amber-500/10'
-                : 'border-white/10 bg-black/45'
-          }`}
+          to={`/apps/${app.slug}`}
+          className="inline-flex items-center gap-1.5 sm:gap-2 text-[11px] sm:text-xs font-medium text-[#A8A8B3] hover:text-[#F7F7FA] mb-3.5 sm:mb-6 transition-colors"
         >
-          <div className="flex items-center justify-between gap-3">
-            <p className="text-sm font-semibold text-[#F7F7FA] flex items-center gap-2 break-all min-w-0">
-              {checkState === 'checking' && (
-                <Loader2 className="w-4 h-4 text-[#F4CF6A] animate-spin shrink-0" />
-              )}
-              {checkState === 'ready' && (
-                <ShieldCheck className="w-4.5 h-4.5 text-[#F4CF6A] shrink-0" />
-              )}
-              {(checkState === 'unreachable' || checkState === 'blocked') && (
-                <AlertTriangle
-                  className={`w-4.5 h-4.5 shrink-0 ${
-                    checkState === 'blocked' ? 'text-rose-400' : 'text-amber-300'
-                  }`}
-                />
-              )}
-              <span className="truncate">{app.externalDownload.hostDomain}</span>
-            </p>
+          <ArrowLeft className="w-3.5 h-3.5" />
+          <span>Back to {app.name}</span>
+        </Link>
 
-            {checkState !== 'blocked' && (
-              <button
-                type="button"
-                disabled={checkState === 'checking'}
-                onClick={() => void verifyDestination()}
-                className="inline-flex items-center gap-1.5 text-[11px] font-medium text-[#F4CF6A] hover:underline disabled:opacity-50 shrink-0"
-              >
-                <RefreshCw className={`w-3 h-3 ${checkState === 'checking' ? 'animate-spin' : ''}`} />
-                <span>Retry Check</span>
-              </button>
-            )}
+        <div className="glass-panel rounded-[20px] sm:rounded-3xl p-4 sm:p-10 space-y-4 sm:space-y-6">
+          <div className="flex items-center gap-3 sm:gap-4">
+            <AppIconTile
+              glyph={app.iconGlyph}
+              iconUrl={app.iconUrl}
+              name={app.name}
+              size="lg"
+              goldAccent
+            />
+            <div className="min-w-0">
+              <p className="text-[11px] sm:text-xs font-medium text-[#F4CF6A]">External Download Confirmation</p>
+              <h1 className="text-lg sm:text-2xl font-semibold text-[#F7F7FA] truncate">{app.name}</h1>
+              <p className="text-[11px] sm:text-xs text-[#A8A8B3] font-mono">
+                v{app.currentVersion.versionName}
+                {showVerifiedSize ? ` · ${app.currentVersion.fileSizeLabel} (verified)` : ''}
+              </p>
+            </div>
           </div>
 
-          <p className="font-mono text-[11px] text-[#74747F] break-all">
-            {app.externalDownload.url}
-          </p>
+          <div className="liquid-divider" />
 
-          <p
-            className={`text-xs leading-relaxed ${
-              checkState === 'blocked'
-                ? 'text-rose-200'
-                : checkState === 'unreachable'
-                  ? 'text-amber-100'
-                  : 'text-[#A8A8B3]'
+          {/* Verification & Reachability Status */}
+          <div
+            className={`rounded-2xl border p-4 space-y-2.5 ${
+              checkState === 'blocked' || policy.riskLevel === 'high'
+                ? 'border-rose-400/35 bg-rose-500/10'
+                : checkState === 'unreachable' || policy.riskLevel === 'medium'
+                  ? 'border-amber-400/35 bg-amber-500/10'
+                  : 'border-white/10 bg-black/45'
             }`}
           >
-            {checkNote}
-          </p>
-        </div>
+            <div className="flex items-center justify-between gap-3">
+              <p className="text-sm font-semibold text-[#F7F7FA] flex items-center gap-2 break-all min-w-0">
+                {checkState === 'checking' && (
+                  <Loader2 className="w-4 h-4 text-[#F4CF6A] animate-spin shrink-0" />
+                )}
+                {checkState === 'ready' && policy.riskLevel === 'low' && (
+                  <ShieldCheck className="w-4.5 h-4.5 text-[#F4CF6A] shrink-0" />
+                )}
+                {(checkState === 'unreachable' || checkState === 'blocked' || policy.riskLevel !== 'low') &&
+                  checkState !== 'checking' && (
+                    <AlertTriangle
+                      className={`w-4.5 h-4.5 shrink-0 ${
+                        checkState === 'blocked' || policy.riskLevel === 'high'
+                          ? 'text-rose-400'
+                          : 'text-amber-300'
+                      }`}
+                    />
+                  )}
+                <span className="truncate">{app.externalDownload.hostDomain}</span>
+              </p>
 
-        <p className="text-xs text-[#A8A8B3] leading-relaxed">
-          {app.externalDownload.authorizationNote}
-        </p>
-
-        {app.currentVersion.sha256 && (
-          <div className="space-y-2">
-            <div className="flex items-center justify-between text-xs">
-              <span className="text-[#A8A8B3]">Publisher SHA-256 Checksum</span>
-              <button
-                type="button"
-                onClick={handleCopyHash}
-                className="inline-flex items-center gap-1 text-[#F4CF6A] hover:text-white transition-colors"
-              >
-                {copied ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
-                <span>{copied ? 'Copied' : 'Copy'}</span>
-              </button>
+              <div className="flex items-center gap-2 shrink-0">
+                {policy.trustedByAllowlist && (
+                  <span className="text-[10px] font-semibold uppercase tracking-wider text-emerald-300">
+                    Policy Approved Host
+                  </span>
+                )}
+                {checkState !== 'blocked' && (
+                  <button
+                    type="button"
+                    disabled={checkState === 'checking'}
+                    onClick={() => void verifyDestination()}
+                    className="inline-flex items-center gap-1.5 text-[11px] font-medium text-[#F4CF6A] hover:underline disabled:opacity-50"
+                  >
+                    <RefreshCw className={`w-3 h-3 ${checkState === 'checking' ? 'animate-spin' : ''}`} />
+                    <span>Retry Check</span>
+                  </button>
+                )}
+              </div>
             </div>
-            <p className="font-mono text-[11px] text-[#A8A8B3] bg-black/40 border border-white/[0.06] rounded-lg p-3 break-all">
-              {app.currentVersion.sha256}
+
+            <p className="font-mono text-[11px] text-[#74747F] break-all">
+              {policy.normalizedUrl || app.externalDownload.url}
+            </p>
+
+            <p
+              className={`text-xs leading-relaxed ${
+                checkState === 'blocked'
+                  ? 'text-rose-200'
+                  : checkState === 'unreachable'
+                    ? 'text-amber-100'
+                    : 'text-[#A8A8B3]'
+              }`}
+            >
+              {checkNote}
             </p>
           </div>
-        )}
 
-        <div className="rounded-xl bg-white/[0.03] border border-white/[0.08] p-3 sm:p-4 text-[11px] sm:text-xs text-[#A8A8B3] leading-relaxed">
-          MARUF APP STORE does not host APK files or auto-install packages. Downloads open directly on the authorized external HTTPS site in your browser, where you can monitor actual transfer progress and verify the file before installing.
-        </div>
-
-        {safety.valid ? (
-          <div className="flex flex-col sm:flex-row gap-2.5 sm:gap-3 pt-1">
-            <a
-              href={safety.normalizedUrl}
-              target="_blank"
-              rel="noopener noreferrer nofollow ugc"
-              onClick={handleContinue}
-              className="gold-button flex-1 py-2.5 sm:py-3.5 px-5 sm:px-6 rounded-full text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-2"
+          {/* Policy Warnings & External Hosting Notice */}
+          {policy.warnings.length > 0 && (
+            <div
+              className={`rounded-2xl border p-3.5 sm:p-4 space-y-1.5 text-[11px] sm:text-xs ${
+                policy.riskLevel === 'high'
+                  ? 'border-rose-400/30 bg-rose-500/10 text-rose-200'
+                  : policy.riskLevel === 'medium'
+                    ? 'border-amber-400/30 bg-amber-500/10 text-amber-100'
+                    : 'border-white/[0.08] bg-white/[0.03] text-[#A8A8B3]'
+              }`}
             >
-              {launching ? (
-                <>
-                  <Loader2 className="w-4 h-4 animate-spin" />
-                  <span>Redirecting...</span>
-                </>
-              ) : (
-                <>
-                  <span>{clicked ? 'Open Source Again' : 'Continue to Download Source'}</span>
-                  <ExternalLink className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
-                </>
-              )}
-            </a>
-            <Link
-              to={`/apps/${app.slug}`}
-              className="px-5 py-3.5 rounded-full border border-white/15 text-sm font-medium text-[#F7F7FA] hover:border-white/30 transition-colors text-center"
-            >
-              Cancel
-            </Link>
-          </div>
-        ) : (
-          <div className="rounded-xl border border-rose-400/30 bg-rose-500/10 p-4 text-xs text-rose-200">
-            Redirect blocked by security validator: {safety.error}
-          </div>
-        )}
+              <p className="font-semibold flex items-center gap-1.5">
+                <ShieldAlert className="w-3.5 h-3.5 shrink-0" />
+                <span>External Hosting Safety Check</span>
+              </p>
+              <ul className="list-disc pl-5 space-y-1 leading-relaxed">
+                {policy.warnings.map((warn, idx) => (
+                  <li key={idx}>{warn}</li>
+                ))}
+              </ul>
+            </div>
+          )}
 
-        {clicked && (
-          <p className="text-xs text-[#F4CF6A] text-center">
-            External link opened. Check your browser downloads tab for real progress and verify the APK signature before installing on Android.
+          <p className="text-xs text-[#A8A8B3] leading-relaxed">
+            {app.externalDownload.authorizationNote}
           </p>
-        )}
-      </div>
+
+          {app.currentVersion.sha256 && (
+            <div className="space-y-2">
+              <div className="flex items-center justify-between text-xs">
+                <span className="text-[#A8A8B3]">Publisher SHA-256 Checksum</span>
+                <button
+                  type="button"
+                  onClick={handleCopyHash}
+                  className="inline-flex items-center gap-1 text-[#F4CF6A] hover:text-white transition-colors"
+                >
+                  {copied ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                  <span>{copied ? 'Copied' : 'Copy'}</span>
+                </button>
+              </div>
+              <p className="font-mono text-[11px] text-[#A8A8B3] bg-black/40 border border-white/[0.06] rounded-lg p-3 break-all">
+                {app.currentVersion.sha256}
+              </p>
+            </div>
+          )}
+
+          <div className="rounded-xl bg-white/[0.03] border border-white/[0.08] p-3 sm:p-4 text-[11px] sm:text-xs text-[#A8A8B3] leading-relaxed space-y-1">
+            <p className="font-semibold text-[#F7F7FA]">Before installing any APK</p>
+            <p>
+              MARUF APP STORE does not host APK files, run automated malware scanning, or bypass Android&apos;s built-in package installer. Verify the destination domain matches the publisher, compare the SHA-256 checksum if provided, and review Android Play Protect warnings before installing.
+            </p>
+          </div>
+
+          {policy.valid && safeDownloadHref ? (
+            <div className="flex flex-col sm:flex-row gap-2.5 sm:gap-3 pt-1">
+              <a
+                href={safeDownloadHref}
+                target="_blank"
+                rel="noopener noreferrer nofollow ugc"
+                onClick={handleContinue}
+                className={`flex-1 py-2.5 sm:py-3.5 px-5 sm:px-6 rounded-full text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-2 ${
+                  policy.riskLevel === 'high'
+                    ? 'bg-rose-500/20 border border-rose-400/50 text-rose-100 hover:bg-rose-500/30'
+                    : 'gold-button'
+                }`}
+              >
+                {launching ? (
+                  <>
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                    <span>Redirecting...</span>
+                  </>
+                ) : (
+                  <>
+                    <span>{clicked ? 'Open Source Again' : 'Continue to External Source'}</span>
+                    <ExternalLink className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
+                  </>
+                )}
+              </a>
+              <Link
+                to={`/apps/${app.slug}`}
+                className="px-5 py-3.5 rounded-full border border-white/15 text-sm font-medium text-[#F7F7FA] hover:border-white/30 transition-colors text-center"
+              >
+                Cancel
+              </Link>
+            </div>
+          ) : (
+            <div className="rounded-xl border border-rose-400/30 bg-rose-500/10 p-4 text-xs text-rose-200">
+              Redirect blocked by security validator: {policy.error || 'Unsafe destination URL.'}
+            </div>
+          )}
+
+          {clicked && (
+            <p className="text-xs text-[#F4CF6A] text-center">
+              External link opened. Check your browser downloads tab for real progress and review Android&apos;s security prompts before installing.
+            </p>
+          )}
+        </div>
       </div>
 
       {/* Recommended apps shown below the APK download handoff */}

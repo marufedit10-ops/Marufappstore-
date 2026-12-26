@@ -50,11 +50,13 @@ import {
 import { computeAverageRating, slugify } from '../utils/catalog';
 import {
   toSafeInternalPath,
+  toSafeMailto,
   validateExternalUrl,
   validateImageUrl,
   validatePackageName,
   validateSha256,
 } from '../utils/urlValidator';
+import { sanitizeAuditMetadata } from '../utils/securityAudit';
 import { useAuth } from './AuthContext';
 
 export interface DeveloperProfileInput {
@@ -250,6 +252,8 @@ const DEFAULT_SETTINGS: PlatformSettings = {
   defaultSort: 'popular',
   enablePersonalizedRecommendations: true,
   defaultReleaseNotifications: true,
+  allowedDownloadDomains: [],
+  enforceDownloadAllowlist: false,
 };
 
 const GUEST_WISHLIST_KEY = 'maruf_guest_wishlist_v1';
@@ -475,16 +479,25 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       targetType: AuditLog['targetType'],
       targetId: string,
       summary: string,
-    ): AuditLog => ({
-      id: `aud-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
-      actorId: user?.uid || 'system',
-      actorName: user?.displayName || 'System',
-      action,
-      targetType,
-      targetId,
-      summary,
-      createdAt: new Date().toISOString(),
-    }),
+      options?: {
+        result?: AuditLog['result'];
+        metadata?: Record<string, string | number | boolean | null | undefined>;
+      },
+    ): AuditLog => {
+      const cleanMeta = sanitizeAuditMetadata(options?.metadata);
+      return {
+        id: `aud-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+        actorId: user?.uid || 'system',
+        actorName: user?.displayName || 'System',
+        action,
+        targetType,
+        targetId,
+        summary,
+        result: options?.result || 'success',
+        ...(cleanMeta ? { metadata: cleanMeta } : {}),
+        createdAt: new Date().toISOString(),
+      };
+    },
     [user],
   );
 
@@ -1313,11 +1326,39 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       const versionChanged =
         updated.currentVersion.versionName !== target.currentVersion.versionName ||
         updated.currentVersion.versionCode !== target.currentVersion.versionCode;
-      const log = makeAudit('app.updated_admin', 'app', appId, `Updated metadata for ${updated.name}.`);
+      const downloadUrlChanged = updated.externalDownload.url !== target.externalDownload.url;
+      const log = makeAudit('app.updated_admin', 'app', appId, `Updated metadata for ${updated.name}.`, {
+        result: 'success',
+        metadata: {
+          version: updated.currentVersion.versionName,
+          hostDomain: updated.externalDownload.hostDomain,
+          downloadUrlChanged,
+        },
+      });
+      const logsToSave: AuditLog[] = [log];
+      if (downloadUrlChanged) {
+        logsToSave.unshift(
+          makeAudit(
+            'app.download_url_changed',
+            'app',
+            appId,
+            `Download URL changed for ${updated.name}: ${target.externalDownload.hostDomain} → ${updated.externalDownload.hostDomain}.`,
+            {
+              result: 'warning',
+              metadata: {
+                previousHost: target.externalDownload.hostDomain,
+                newHost: updated.externalDownload.hostDomain,
+              },
+            },
+          ),
+        );
+      }
       setApps((prev) => prev.map((a) => (a.id === appId ? updated : a)));
-      setAuditLogs((prev) => [log, ...prev]);
+      setAuditLogs((prev) => [...logsToSave, ...prev]);
       void firestoreRepo.saveApp(updated).catch(() => {});
-      void firestoreRepo.addAuditLog(log).catch(() => {});
+      for (const entry of logsToSave) {
+        void firestoreRepo.addAuditLog(entry).catch(() => {});
+      }
       if (versionChanged) {
         const archived: AppVersionRecord = {
           id: `ver-${target.currentVersion.versionCode}-${Date.now()}`,
@@ -1523,17 +1564,46 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         Boolean(target.pendingChanges) &&
         (updated.currentVersion.versionName !== target.currentVersion.versionName ||
           updated.currentVersion.versionCode !== target.currentVersion.versionCode);
+      const downloadUrlChanged = updated.externalDownload.url !== target.externalDownload.url;
       const log = makeAudit(
         'app.approved',
         'app',
         appId,
         `Approved ${updated.name} v${updated.currentVersion.versionName} (${updated.externalDownload.hostDomain}).`,
+        {
+          result: 'success',
+          metadata: {
+            version: updated.currentVersion.versionName,
+            hostDomain: updated.externalDownload.hostDomain,
+            downloadUrlChanged,
+          },
+        },
       );
+      const logsToSave: AuditLog[] = [log];
+      if (downloadUrlChanged) {
+        logsToSave.unshift(
+          makeAudit(
+            'app.download_url_changed',
+            'app',
+            appId,
+            `Approved download link change for ${updated.name}: ${target.externalDownload.hostDomain} → ${updated.externalDownload.hostDomain}.`,
+            {
+              result: 'warning',
+              metadata: {
+                previousHost: target.externalDownload.hostDomain,
+                newHost: updated.externalDownload.hostDomain,
+              },
+            },
+          ),
+        );
+      }
       setApps((prev) => prev.map((a) => (a.id === appId ? updated : a)));
-      setAuditLogs((prev) => [log, ...prev]);
+      setAuditLogs((prev) => [...logsToSave, ...prev]);
       syncLatestSubmissionDecision(appId, 'approved');
       void firestoreRepo.saveApp(updated).catch(() => {});
-      void firestoreRepo.addAuditLog(log).catch(() => {});
+      for (const entry of logsToSave) {
+        void firestoreRepo.addAuditLog(entry).catch(() => {});
+      }
       if (approvedNewVersion) {
         const archived: AppVersionRecord = {
           id: `ver-${target.currentVersion.versionCode}-${Date.now()}`,
@@ -2102,10 +2172,50 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const updateSettings = useCallback(
     (next: PlatformSettings) => {
       if (user?.role !== 'admin') return;
-      const log = makeAudit('settings.updated', 'settings', 'general', 'Updated platform moderation settings.');
-      setSettings(next);
+      const sanitizedNext: PlatformSettings = {
+        ...next,
+        blockedDomains: Array.from(
+          new Set(
+            (next.blockedDomains || [])
+              .map((d) => d.trim().toLowerCase())
+              .filter((d) => d.length > 0 && d.length <= 120),
+          ),
+        ).slice(0, 100),
+        allowedDownloadDomains: Array.from(
+          new Set(
+            (next.allowedDownloadDomains || [])
+              .map((d) => d.trim().toLowerCase())
+              .filter((d) => d.length > 0 && d.length <= 120),
+          ),
+        ).slice(0, 100),
+        enforceDownloadAllowlist: Boolean(next.enforceDownloadAllowlist),
+        supportEmail: next.supportEmail?.trim()
+          ? toSafeMailto(next.supportEmail)
+            ? next.supportEmail.trim().slice(0, 120)
+            : ''
+          : '',
+        officialWebsite: next.officialWebsite?.trim()
+          ? validateExternalUrl(next.officialWebsite.trim(), next.blockedDomains).normalizedUrl || ''
+          : '',
+      };
+      const log = makeAudit(
+        'settings.updated',
+        'settings',
+        'general',
+        'Updated platform moderation & security settings.',
+        {
+          result: 'success',
+          metadata: {
+            blockedCount: sanitizedNext.blockedDomains.length,
+            allowedCount: sanitizedNext.allowedDownloadDomains?.length || 0,
+            enforceAllowlist: Boolean(sanitizedNext.enforceDownloadAllowlist),
+            submissionsOpen: Boolean(sanitizedNext.submissionsOpen),
+          },
+        },
+      );
+      setSettings(sanitizedNext);
       setAuditLogs((prev) => [log, ...prev]);
-      void firestoreRepo.saveSettings(next).catch(() => {});
+      void firestoreRepo.saveSettings(sanitizedNext).catch(() => {});
       void firestoreRepo.addAuditLog(log).catch(() => {});
     },
     [makeAudit, user],
@@ -2241,8 +2351,41 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         }
       }
 
-      // Attempt safe self-deletion of user-owned records and Firebase Auth account.
+      // Suspended accounts cannot self-delete to erase suspension status; create a tracked review ticket instead.
+      const isSuspendedAccount =
+        user.developerStatus === 'suspended' || myDeveloperProfile?.status === 'suspended';
+      if (isSuspendedAccount) {
+        const req: DataRequestRecord = {
+          id: `dreq-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          userId: user.uid,
+          userEmail: user.email,
+          requestType: 'deletion',
+          status: 'pending',
+          note: note?.trim().slice(0, 500) || 'Suspended account deletion request (requires admin review).',
+          retentionDisclosure,
+          createdAt: now,
+          updatedAt: now,
+        };
+        try {
+          await firestoreRepo.saveDataRequest(req);
+          setDataRequests((prev) => [req, ...prev]);
+          return {
+            ok: true,
+            ticketCreated: true,
+            message:
+              'Suspended accounts cannot self-delete directly. Your deletion request has been submitted for administrator review.',
+          };
+        } catch (err) {
+          return {
+            ok: false,
+            message: err instanceof Error ? err.message : 'Unable to submit deletion request.',
+          };
+        }
+      }
+
+      // Attempt safe self-deletion: verify Firebase Auth session recency first when possible.
       try {
+        const fbUser = firebaseAuth.currentUser;
         const mySaved = wishlists[user.uid] || [];
         await Promise.all(
           mySaved.map((item) => firestoreRepo.removeWishlistItem(user.uid, item.appId).catch(() => {})),
@@ -2253,22 +2396,29 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         await firestoreRepo.deleteUser(user.uid);
         clearAllLocalUserActivity();
 
-        const fbUser = firebaseAuth.currentUser;
         if (fbUser && fbUser.uid === user.uid) {
           try {
             await deleteUser(fbUser);
             return {
               ok: true,
               deleted: true,
-              message: 'Your account profile and login have been deleted.',
+              message: 'Your account profile and login credential have been deleted.',
             };
-          } catch {
-            // Re-authentication may be required by Firebase Auth; keep request tracked cleanly.
+          } catch (authDelErr) {
+            const code = (authDelErr as { code?: string } | null)?.code || '';
+            if (code.includes('requires-recent-login')) {
+              return {
+                ok: true,
+                deleted: true,
+                message:
+                  'Your profile data has been deleted. Please sign in again to immediately remove your login credential.',
+              };
+            }
             return {
               ok: true,
               deleted: true,
               message:
-                'Your profile data has been removed. For security, sign in again if you also wish to remove your sign-in credential immediately.',
+                'Your profile data has been removed. Sign in again if you wish to complete login credential deletion.',
             };
           }
         }

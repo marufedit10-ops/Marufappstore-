@@ -499,18 +499,14 @@ export const promotionRepo = {
               ...(event.isUnique ? { uniqueClicks: increment(1) } : {}),
             };
 
-      await Promise.all([
-        setDoc(doc(firebaseDb, 'promotion_events', event.id), stripUndefined({ ...event })),
-        updateDoc(doc(firebaseDb, 'promotion_campaigns', event.campaignId), counterUpdate),
-      ]);
+      const batch = writeBatch(firebaseDb);
+      batch.set(doc(firebaseDb, 'promotion_events', event.id), stripUndefined({ ...event }));
+      batch.update(doc(firebaseDb, 'promotion_campaigns', event.campaignId), counterUpdate);
+      await batch.commit();
     } catch {
       // Fail gracefully on storefront analytics without crashing visitor browsing
-      try {
-        void eventPath;
-        void campPath;
-      } catch {
-        // noop
-      }
+      void eventPath;
+      void campPath;
     }
   },
 

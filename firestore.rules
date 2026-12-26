@@ -54,7 +54,7 @@ service cloud.firestore {
 
     function isActiveDeveloper() {
       return isAdmin() || (
-        isSignedIn()
+        isVerifiedUser()
         && exists(/databases/$(database)/documents/users/$(request.auth.uid))
         && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'developer'
         && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.developerStatus == 'approved'
@@ -409,7 +409,12 @@ service cloud.firestore {
         && isBoundedString(data.contactEmail, 3, 160)
         && isBoundedString(data.reason, 15, 1000)
         && data.status in ['pending', 'approved', 'rejected']
-        && isBoundedString(data.submittedAt, 1, 64);
+        && isBoundedString(data.submittedAt, 1, 64)
+        && data.keys().hasAll(['uid', 'applicantName', 'studioName', 'officialWebsite', 'contactEmail', 'reason', 'status', 'submittedAt'])
+        && data.keys().hasOnly([
+          'uid', 'applicantName', 'studioName', 'officialWebsite',
+          'contactEmail', 'reason', 'status', 'submittedAt', 'reviewedAt', 'adminNote'
+        ]);
     }
 
     function isValidReport(data, reportId) {
@@ -441,7 +446,14 @@ service cloud.firestore {
         && data.targetType in ['app', 'developer', 'report', 'settings', 'user', 'notification', 'promotion']
         && isBoundedString(data.targetId, 1, 128)
         && isBoundedString(data.summary, 2, 400)
-        && isBoundedString(data.createdAt, 1, 64);
+        && (!('result' in data) || data.result in ['success', 'denied', 'warning'])
+        && (!('metadata' in data) || (data.metadata is map && data.metadata.size() <= 16))
+        && isBoundedString(data.createdAt, 1, 64)
+        && data.keys().hasAll(['id', 'actorId', 'actorName', 'action', 'targetType', 'targetId', 'summary', 'createdAt'])
+        && data.keys().hasOnly([
+          'id', 'actorId', 'actorName', 'action', 'targetType',
+          'targetId', 'summary', 'result', 'metadata', 'createdAt'
+        ]);
     }
 
     function isValidNotification(data, notifId) {
@@ -450,12 +462,16 @@ service cloud.firestore {
         && isBoundedString(data.body, 4, 400)
         && data.category in ['release', 'security', 'announcement']
         && (!('linkPath' in data) || isBoundedString(data.linkPath, 1, 200))
-        && isBoundedString(data.createdAt, 1, 64);
+        && isBoundedString(data.createdAt, 1, 64)
+        && data.keys().hasAll(['id', 'title', 'body', 'category', 'createdAt'])
+        && data.keys().hasOnly(['id', 'title', 'body', 'category', 'linkPath', 'createdAt']);
     }
 
     function isValidPlatformSettings(data) {
       return data.blockedDomains is list
         && data.blockedDomains.size() <= 100
+        && (!('allowedDownloadDomains' in data) || (data.allowedDownloadDomains is list && data.allowedDownloadDomains.size() <= 100))
+        && (!('enforceDownloadAllowlist' in data) || data.enforceDownloadAllowlist is bool)
         && data.submissionsOpen is bool
         && isBoundedString(data.announcementBanner, 0, 240)
         && (!('maintenanceMode' in data) || data.maintenanceMode is bool)
@@ -472,6 +488,8 @@ service cloud.firestore {
         && data.keys().hasAll(['blockedDomains', 'submissionsOpen', 'announcementBanner'])
         && data.keys().hasOnly([
           'blockedDomains',
+          'allowedDownloadDomains',
+          'enforceDownloadAllowlist',
           'submissionsOpen',
           'announcementBanner',
           'maintenanceMode',
@@ -735,8 +753,9 @@ service cloud.firestore {
                   'displayName', 'emailVerified', 'developerProfile', 'privacySettings', 'updatedAt'
                 ])
               ) || (
-                // Open Developer Registration: any non-suspended user can activate their Developer account
-                existing().role == 'user'
+                // Open Developer Registration: requires verified email and non-suspended account
+                isVerifiedUser()
+                && existing().role == 'user'
                 && existing().developerStatus in ['none', 'pending']
                 && (
                   !exists(/databases/$(database)/documents/developers/$(uid))
@@ -751,7 +770,18 @@ service cloud.firestore {
             )
           )
         );
-      allow delete: if isValidId(uid) && isSignedIn() && (isAdmin() || (request.auth.uid == uid && existing().role != 'admin'));
+      allow delete: if isValidId(uid) && isSignedIn() && (
+        isAdmin() || (
+          isVerifiedUser()
+          && request.auth.uid == uid
+          && existing().role != 'admin'
+          && existing().developerStatus != 'suspended'
+          && (
+            !exists(/databases/$(database)/documents/developers/$(uid))
+            || get(/databases/$(database)/documents/developers/$(uid)).data.status != 'suspended'
+          )
+        )
+      );
     }
 
     // Registered developer profiles (PII isolation: owner or admin only)
@@ -759,7 +789,7 @@ service cloud.firestore {
       allow get: if isValidId(uid) && isSignedIn() && (request.auth.uid == uid || isAdmin());
       allow list: if isAdmin() || (isSignedIn() && existing().uid == request.auth.uid);
       allow create: if isValidId(uid)
-        && isSignedIn()
+        && isVerifiedUser()
         && request.auth.uid == uid
         && isValidDeveloperRecord(incoming(), uid)
         && incoming().status == 'active'
@@ -775,7 +805,8 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && (
           isAdmin() || (
-            request.auth.uid == uid
+            isVerifiedUser()
+            && request.auth.uid == uid
             && existing().status == 'active'
             && incoming().status == existing().status
             && incoming().submissionRestricted == existing().submissionRestricted
@@ -786,7 +817,13 @@ service cloud.firestore {
             ])
           )
         );
-      allow delete: if isValidId(uid) && isSignedIn() && (isAdmin() || request.auth.uid == uid);
+      allow delete: if isValidId(uid) && isSignedIn() && (
+        isAdmin() || (
+          isVerifiedUser()
+          && request.auth.uid == uid
+          && existing().status != 'suspended'
+        )
+      );
     }
 
     // Public developer projections (no emails stored here)
@@ -869,6 +906,11 @@ service cloud.firestore {
             isVerifiedUser()
             && existing().status == 'published'
             && exists(/databases/$(database)/documents/apps/$(appId)/reviews/$(request.auth.uid))
+            && incoming().avgRating is number
+            && incoming().avgRating >= 0
+            && incoming().avgRating <= 5
+            && incoming().ratingCount is int
+            && incoming().ratingCount >= 0
             && incoming().ratingCount >= existing().ratingCount - 1
             && incoming().ratingCount <= existing().ratingCount + 1
             && incoming().diff(existing()).affectedKeys().hasOnly(['avgRating', 'ratingCount'])
@@ -894,6 +936,11 @@ service cloud.firestore {
           && isHttpsUrl(incoming().externalUrl)
           && isBoundedString(incoming().versionName, 1, 40)
           && incoming().versionCode is int && incoming().versionCode >= 1
+          && incoming().keys().hasAll(['id', 'versionName', 'versionCode', 'externalUrl', 'hostDomain', 'fileSizeLabel', 'changelog', 'status', 'createdAt'])
+          && incoming().keys().hasOnly([
+            'id', 'versionName', 'versionCode', 'externalUrl', 'hostDomain',
+            'fileSizeLabel', 'changelog', 'sha256', 'status', 'createdAt'
+          ])
           && (
             isAdmin()
             || (
@@ -904,7 +951,7 @@ service cloud.firestore {
         allow update, delete: if isValidId(appId) && isValidId(versionId) && isAdmin();
       }
 
-      // Reviews (1 per user per app via doc ID == uid)
+      // Reviews (1 per user per app via doc ID == uid; published apps only)
       match /reviews/{userId} {
         allow get: if isValidId(appId) && isValidId(userId);
         allow list: if isValidId(appId);
@@ -913,6 +960,7 @@ service cloud.firestore {
           && isVerifiedUser()
           && request.auth.uid == userId
           && exists(/databases/$(database)/documents/apps/$(appId))
+          && get(/databases/$(database)/documents/apps/$(appId)).data.status == 'published'
           && isValidReview(incoming(), appId, userId);
         allow update: if isValidId(appId)
           && isValidId(userId)
@@ -945,13 +993,14 @@ service cloud.firestore {
       allow delete: if isValidId(userId) && isValidId(appId) && isSignedIn() && (request.auth.uid == userId || isAdmin());
     }
 
-    // Outbound redirect logs
+    // Outbound redirect logs (published apps only)
     match /downloadLogs/{logId} {
       allow get: if isValidId(logId) && isSignedIn() && (isAdmin() || existing().userId == request.auth.uid);
       allow list: if isAdmin() || (isSignedIn() && existing().userId == request.auth.uid);
       allow create: if isValidId(logId)
         && isValidDownloadLog(incoming())
-        && exists(/databases/$(database)/documents/apps/$(incoming().appId));
+        && exists(/databases/$(database)/documents/apps/$(incoming().appId))
+        && get(/databases/$(database)/documents/apps/$(incoming().appId)).data.status == 'published';
       allow update, delete: if false;
     }
 
@@ -968,7 +1017,7 @@ service cloud.firestore {
       allow delete: if isValidId(uid) && isAdmin();
     }
 
-    // Broken link / safety / DMCA reports
+    // Broken link / safety / DMCA reports (published apps only)
     match /reports/{reportId} {
       allow get: if isValidId(reportId) && isAdmin();
       allow list: if isAdmin();
@@ -979,16 +1028,20 @@ service cloud.firestore {
           (isSignedIn() && incoming().reporterId == request.auth.uid)
           || (!isSignedIn() && incoming().reporterId == 'guest')
         )
-        && exists(/databases/$(database)/documents/apps/$(incoming().appId));
+        && exists(/databases/$(database)/documents/apps/$(incoming().appId))
+        && get(/databases/$(database)/documents/apps/$(incoming().appId)).data.status == 'published';
       allow update: if isValidId(reportId) && isAdmin() && isValidReport(incoming(), reportId);
       allow delete: if isValidId(reportId) && isAdmin();
     }
 
-    // Immutable admin audit logs
+    // Immutable admin audit logs (actor must match authenticated admin)
     match /auditLogs/{logId} {
       allow get: if isValidId(logId) && isAdmin();
       allow list: if isAdmin();
-      allow create: if isValidId(logId) && isAdmin() && isValidAuditLog(incoming(), logId);
+      allow create: if isValidId(logId)
+        && isAdmin()
+        && incoming().actorId == request.auth.uid
+        && isValidAuditLog(incoming(), logId);
       allow update, delete: if false;
     }
 
@@ -1171,6 +1224,10 @@ service cloud.firestore {
                 && incoming().appId == existing().appId
                 && incoming().status == 'payment_submitted'
                 && incoming().paymentStatus in ['pending_verification', 'submitted']
+                && 'paymentRecordId' in incoming()
+                && existsAfter(/databases/$(database)/documents/promotion_payments/$(incoming().paymentRecordId))
+                && getAfter(/databases/$(database)/documents/promotion_payments/$(incoming().paymentRecordId)).data.developerId == request.auth.uid
+                && getAfter(/databases/$(database)/documents/promotion_payments/$(incoming().paymentRecordId)).data.campaignId == campaignId
                 && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'paymentStatus', 'paymentRecordId', 'updatedAt']))
               || (existing().paymentStatus == 'verified'
                 && existing().adminApproved == true
@@ -1300,7 +1357,8 @@ service cloud.firestore {
         && isActiveDeveloper()
         && isValidPaymentTxnClaim(incoming(), claimId)
         && getAfter(/databases/$(database)/documents/promotion_payments/$(incoming().paymentId)).data.developerId == request.auth.uid
-        && getAfter(/databases/$(database)/documents/promotion_payments/$(incoming().paymentId)).data.campaignId == incoming().campaignId;
+        && getAfter(/databases/$(database)/documents/promotion_payments/$(incoming().paymentId)).data.campaignId == incoming().campaignId
+        && getAfter(/databases/$(database)/documents/promotion_payments/$(incoming().paymentId)).data.status in ['pending_verification', 'submitted'];
       allow update: if false;
       allow delete: if isValidId(claimId) && isAdmin();
     }
