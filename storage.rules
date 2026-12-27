@@ -28,7 +28,7 @@ service firebase.storage {
 
     // Public image assets uploaded only by their verified owner (never SVG, HTML, scripts, or executables)
     match /public/users/{uid}/{fileName} {
-      allow read: if true;
+      allow read: if isSafeImageName(fileName);
       allow create: if isVerifiedUser()
         && request.auth.uid == uid
         && isSafeImageName(fileName)
@@ -40,16 +40,8 @@ service firebase.storage {
       allow delete: if isVerifiedUser() && request.auth.uid == uid;
     }
 
-    // Explicitly deny executable, archive, script, and Android package uploads everywhere
-    match /{anyPath=**}.apk { allow read, write: if false; }
-    match /{anyPath=**}.aab { allow read, write: if false; }
-    match /{anyPath=**}.xapk { allow read, write: if false; }
-    match /{anyPath=**}.apks { allow read, write: if false; }
-    match /{anyPath=**}.exe { allow read, write: if false; }
-    match /{anyPath=**}.sh { allow read, write: if false; }
-    match /{anyPath=**}.js { allow read, write: if false; }
-    match /{anyPath=**}.svg { allow read, write: if false; }
-    match /{anyPath=**}.html { allow read, write: if false; }
-    match /{anyPath=**}.zip { allow read, write: if false; }
+    // Executable, archive, script, SVG, HTML, and Android package uploads (.apk, .aab, .xapk,
+    // .apks, .exe, .sh, .js, .svg, .html, .zip) are blocked everywhere by default-deny above
+    // together with the strict png/jpg/jpeg/webp/avif allowlist on /public/users/{uid}/{fileName}.
   }
 }

@@ -46,6 +46,81 @@ export interface PlatformNotification {
 
 export type DiscoverySortOption = 'popular' | 'rating' | 'recent';
 
+export interface FeatureFlags {
+  aiAssistant: boolean;
+  appComparison: boolean;
+  appOfTheDay: boolean;
+  curatedCollections: boolean;
+  updateTimeline: boolean;
+  userCollections: boolean;
+  developerPortfolio: boolean;
+  communityRequests: boolean;
+  scheduledPublishing: boolean;
+}
+
+export type HomepageSectionKey =
+  | 'hero'
+  | 'home_banner'
+  | 'app_of_the_day'
+  | 'popular_orbs'
+  | 'hot_picks'
+  | 'curated_collections'
+  | 'recently_updated'
+  | 'fresh_releases'
+  | 'discovery_hub';
+
+export interface HomepageSectionConfig {
+  key: HomepageSectionKey;
+  label: string;
+  enabled: boolean;
+  order: number;
+}
+
+export interface AppOfTheDayConfig {
+  appId: string | null;
+  tagline?: string;
+  featuredDate?: string;
+}
+
+export interface CuratedCollection {
+  id: string;
+  title: string;
+  description: string;
+  appIds: string[];
+  accent?: 'gold' | 'silver';
+  active: boolean;
+  sortOrder: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type FeatureRequestStatus = 'open' | 'planned' | 'in_progress' | 'completed' | 'declined';
+
+export interface FeatureRequestRecord {
+  id: string;
+  title: string;
+  details: string;
+  category: 'feature' | 'app_request' | 'security' | 'ui' | 'other';
+  authorId: string;
+  authorName: string;
+  status: FeatureRequestStatus;
+  adminNote?: string;
+  voterIds: string[];
+  voteCount: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface UserCustomCollection {
+  id: string;
+  userId: string;
+  name: string;
+  description?: string;
+  appIds: string[];
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface PlatformSettings {
   blockedDomains: string[];
   allowedDownloadDomains?: string[];
@@ -63,4 +138,7 @@ export interface PlatformSettings {
   defaultSort?: DiscoverySortOption;
   enablePersonalizedRecommendations?: boolean;
   defaultReleaseNotifications?: boolean;
+  featureFlags?: Partial<FeatureFlags>;
+  homepageSections?: HomepageSectionConfig[];
+  appOfTheDay?: AppOfTheDayConfig;
 }

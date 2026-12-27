@@ -43,7 +43,8 @@
         "ratingCount": { "type": "integer" },
         "clickCount": { "type": "integer" },
         "createdAt": { "type": "string", "maxLength": 64 },
-        "updatedAt": { "type": "string", "maxLength": 64 }
+        "updatedAt": { "type": "string", "maxLength": 64 },
+        "scheduledPublishAt": { "type": "string", "maxLength": 64 }
       },
       "required": ["id", "slug", "packageName", "name", "shortDescription", "categorySlug", "developerId", "developerName", "currentVersion", "externalDownload", "status", "featured", "createdAt", "updatedAt"]
     },
@@ -219,7 +220,10 @@
         "officialWebsite": { "type": "string", "maxLength": 256 },
         "defaultSort": { "type": "string", "enum": ["popular", "rating", "recent"] },
         "enablePersonalizedRecommendations": { "type": "boolean" },
-        "defaultReleaseNotifications": { "type": "boolean" }
+        "defaultReleaseNotifications": { "type": "boolean" },
+        "featureFlags": { "type": "object" },
+        "homepageSections": { "type": "array" },
+        "appOfTheDay": { "type": "object" }
       },
       "required": ["blockedDomains", "submissionsOpen", "announcementBanner"]
     },
@@ -413,6 +417,58 @@
         "updatedAt": { "type": "string", "maxLength": 64 }
       },
       "required": ["id", "userId", "userEmail", "requestType", "status", "createdAt", "updatedAt"]
+    },
+    "CuratedCollection": {
+      "title": "CuratedCollection",
+      "description": "Admin-curated storefront app collection shelf.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "title": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "description": { "type": "string", "maxLength": 300 },
+        "appIds": { "type": "array" },
+        "accent": { "type": "string", "enum": ["gold", "silver"] },
+        "active": { "type": "boolean" },
+        "sortOrder": { "type": "integer" },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "updatedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "title", "description", "appIds", "active", "sortOrder", "createdAt", "updatedAt"]
+    },
+    "FeatureRequestRecord": {
+      "title": "FeatureRequestRecord",
+      "description": "Community feature or app request with upvote tracking and admin triage status.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "title": { "type": "string", "minLength": 4, "maxLength": 120 },
+        "details": { "type": "string", "minLength": 10, "maxLength": 1200 },
+        "category": { "type": "string", "enum": ["feature", "app_request", "security", "ui", "other"] },
+        "authorId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "authorName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "status": { "type": "string", "enum": ["open", "planned", "in_progress", "completed", "declined"] },
+        "adminNote": { "type": "string", "maxLength": 500 },
+        "voterIds": { "type": "array" },
+        "voteCount": { "type": "integer" },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "updatedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "title", "details", "category", "authorId", "authorName", "status", "voterIds", "voteCount", "createdAt", "updatedAt"]
+    },
+    "UserCustomCollection": {
+      "title": "UserCustomCollection",
+      "description": "Private user-created custom collection of saved app IDs.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "name": { "type": "string", "minLength": 2, "maxLength": 60 },
+        "description": { "type": "string", "maxLength": 240 },
+        "appIds": { "type": "array" },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "updatedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "userId", "name", "appIds", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -495,6 +551,18 @@
     "/data_requests/{requestId}": {
       "schema": { "$ref": "#/entities/DataRequestRecord" },
       "description": "Private user data export and account deletion requests (owner/admin only)."
+    },
+    "/app_collections/{collectionId}": {
+      "schema": { "$ref": "#/entities/CuratedCollection" },
+      "description": "Admin-curated storefront app collections (public active read, admin write)."
+    },
+    "/feature_requests/{requestId}": {
+      "schema": { "$ref": "#/entities/FeatureRequestRecord" },
+      "description": "Community feature and app requests with verified upvoting and admin triage."
+    },
+    "/user_collections/{userId}/lists/{listId}": {
+      "schema": { "$ref": "#/entities/UserCustomCollection" },
+      "description": "Private per-user custom app collections (owner/admin only)."
     }
   }
 }

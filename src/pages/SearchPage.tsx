@@ -139,6 +139,7 @@ export function SearchPage() {
 
   return (
     <div className="max-w-[920px] mx-auto px-3.5 sm:px-6 pt-3 sm:pt-7 space-y-4 sm:space-y-8 page-enter">
+      <h1 className="sr-only">Search apps and games</h1>
       {/* Top Search Row matching Panel 4 */}
       <form onSubmit={handleSubmit} className="relative flex items-center gap-2 sm:gap-3">
         <button

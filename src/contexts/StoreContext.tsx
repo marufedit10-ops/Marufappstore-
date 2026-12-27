@@ -19,8 +19,11 @@ import type {
   WishlistItem,
 } from '../types/app';
 import type {
+  AppOfTheDayConfig,
   AppReport,
   AuditLog,
+  FeatureFlags,
+  HomepageSectionConfig,
   PlatformNotification,
   PlatformSettings,
   ReportType,
@@ -57,6 +60,13 @@ import {
   validateSha256,
 } from '../utils/urlValidator';
 import { sanitizeAuditMetadata } from '../utils/securityAudit';
+import {
+  DEFAULT_FEATURE_FLAGS,
+  DEFAULT_HOMEPAGE_SECTIONS,
+  isAppScheduledLive,
+  mergeFeatureFlags,
+  normalizeHomepageSections,
+} from '../utils/premiumFeatures';
 import { useAuth } from './AuthContext';
 
 export interface DeveloperProfileInput {
@@ -139,6 +149,7 @@ export interface UpdateAppAdminInput {
   ageRating?: string;
   sizeVerified?: boolean;
   featuredRank?: number | null;
+  scheduledPublishAt?: string | null;
 }
 
 interface StoreContextValue {
@@ -161,6 +172,11 @@ interface StoreContextValue {
   hasMoreApps: boolean;
   loadingMoreApps: boolean;
   settings: PlatformSettings;
+  featureFlags: FeatureFlags;
+  homepageSections: HomepageSectionConfig[];
+  appOfTheDay: AppOfTheDayConfig;
+  isAppLiveNow: (app: AppListing) => boolean;
+  setAppScheduledPublishAdmin: (appId: string, scheduledPublishAt: string | null) => void;
   loadReviewsForApp: (appId: string, force?: boolean) => Promise<void>;
   loadVersionsForApp: (appId: string, force?: boolean) => Promise<void>;
   loadAllReviewsAdmin: () => Promise<void>;
@@ -254,6 +270,9 @@ const DEFAULT_SETTINGS: PlatformSettings = {
   defaultReleaseNotifications: true,
   allowedDownloadDomains: [],
   enforceDownloadAllowlist: false,
+  featureFlags: DEFAULT_FEATURE_FLAGS,
+  homepageSections: DEFAULT_HOMEPAGE_SECTIONS,
+  appOfTheDay: { appId: null, tagline: '' },
 };
 
 const GUEST_WISHLIST_KEY = 'maruf_guest_wishlist_v1';
@@ -455,7 +474,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const loadAllReviewsAdmin = useCallback(async () => {
     if (user?.role !== 'admin') return;
     try {
-      const candidateIds = apps.slice(0, 40).map((a) => a.id);
+      const candidateIds = apps.slice(0, 12).map((a) => a.id);
       if (candidateIds.length === 0) return;
       const allReviews = await firestoreRepo.fetchAllReviewsAdmin(candidateIds);
       const now = Date.now();
@@ -1321,6 +1340,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         sizeVerified: Boolean(input.sizeVerified),
         featuredRank:
           typeof input.featuredRank === 'number' ? input.featuredRank : target.featuredRank,
+        scheduledPublishAt:
+          input.scheduledPublishAt !== undefined ? input.scheduledPublishAt : target.scheduledPublishAt,
         updatedAt: now,
       };
       const versionChanged =
@@ -1821,6 +1842,37 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       setApps((prev) => prev.map((a) => (a.id === appId ? updated : a)));
       setAuditLogs((prev) => [log, ...prev]);
       void firestoreRepo.saveApp(updated).catch(() => {});
+      void firestoreRepo.addAuditLog(log).catch(() => {});
+    },
+    [apps, makeAudit, user],
+  );
+
+  const setAppScheduledPublishAdmin = useCallback(
+    (appId: string, scheduledPublishAt: string | null) => {
+      if (user?.role !== 'admin') return;
+      const target = apps.find((a) => a.id === appId);
+      if (!target) return;
+      const cleanVal =
+        scheduledPublishAt && !Number.isNaN(Date.parse(scheduledPublishAt))
+          ? new Date(scheduledPublishAt).toISOString()
+          : null;
+      const now = new Date().toISOString();
+      const updated: AppListing = {
+        ...target,
+        scheduledPublishAt: cleanVal,
+        updatedAt: now,
+      };
+      const log = makeAudit(
+        cleanVal ? 'app.schedule_set' : 'app.schedule_cleared',
+        'app',
+        appId,
+        cleanVal
+          ? `Scheduled ${target.name} to go live at ${cleanVal}.`
+          : `Cleared publish schedule for ${target.name}.`,
+      );
+      setApps((prev) => prev.map((a) => (a.id === appId ? updated : a)));
+      setAuditLogs((prev) => [log, ...prev]);
+      void firestoreRepo.updateAppFields(appId, { scheduledPublishAt: cleanVal, updatedAt: now }).catch(() => {});
       void firestoreRepo.addAuditLog(log).catch(() => {});
     },
     [apps, makeAudit, user],
@@ -2383,9 +2435,24 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         }
       }
 
-      // Attempt safe self-deletion: verify Firebase Auth session recency first when possible.
+      // Attempt safe self-deletion: verify Firebase Auth session recency BEFORE deleting Firestore data
+      // so we never wipe profile data only to leave an orphaned Auth account on requires-recent-login.
       try {
         const fbUser = firebaseAuth.currentUser;
+        if (fbUser && fbUser.uid === user.uid) {
+          const lastSignInMs = fbUser.metadata?.lastSignInTime
+            ? Date.parse(fbUser.metadata.lastSignInTime)
+            : NaN;
+          const MAX_RECENT_SESSION_MS = 4 * 60 * 1000;
+          if (!Number.isNaN(lastSignInMs) && Date.now() - lastSignInMs > MAX_RECENT_SESSION_MS) {
+            return {
+              ok: false,
+              message:
+                'For your security, please re-authenticate (sign out and sign back in) before permanently deleting your account. No data was removed.',
+            };
+          }
+        }
+
         const mySaved = wishlists[user.uid] || [];
         await Promise.all(
           mySaved.map((item) => firestoreRepo.removeWishlistItem(user.uid, item.appId).catch(() => {})),
@@ -2410,8 +2477,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
               return {
                 ok: true,
                 deleted: true,
+                ticketCreated: true,
                 message:
-                  'Your profile data has been deleted. Please sign in again to immediately remove your login credential.',
+                  'Your profile data has been removed, but Firebase requires a fresh sign-in to delete your login credential. Please sign back in once to finish removing it.',
               };
             }
             return {
@@ -2500,6 +2568,14 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     [makeAudit, user],
   );
 
+  const featureFlags = mergeFeatureFlags(settings.featureFlags);
+  const homepageSections = normalizeHomepageSections(settings.homepageSections);
+  const appOfTheDay: AppOfTheDayConfig = settings.appOfTheDay || { appId: null, tagline: '' };
+  const isAppLiveNow = useCallback(
+    (app: AppListing) => isAppScheduledLive(app, Date.now(), featureFlags.scheduledPublishing),
+    [featureFlags.scheduledPublishing],
+  );
+
   return (
     <StoreContext.Provider
       value={{
@@ -2522,6 +2598,11 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         hasMoreApps,
         loadingMoreApps,
         settings,
+        featureFlags,
+        homepageSections,
+        appOfTheDay,
+        isAppLiveNow,
+        setAppScheduledPublishAdmin,
         loadReviewsForApp,
         loadVersionsForApp,
         loadAllReviewsAdmin,

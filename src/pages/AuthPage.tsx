@@ -6,7 +6,7 @@ import { MarufLogoMark } from '../components/brand/MarufLogoMark';
 import { validateStrongPassword } from '../utils/securityAudit';
 
 export function AuthPage() {
-  const { signIn, signUp, signInWithGoogle, sendPasswordReset, projectId } = useAuth();
+  const { signIn, signUp, signInWithGoogle, sendPasswordReset } = useAuth();
   const { notify } = useToast();
   const navigate = useNavigate();
 
@@ -83,7 +83,11 @@ export function AuthPage() {
                   : 'Reset your password'}
             </h1>
             <p className="text-xs text-[#A1A1AA] mt-1">
-              Connected to Firebase project <span className="font-mono text-[#DFC27D]">{projectId}</span>
+              {mode === 'signin'
+                ? 'Access your saved apps, reviews, and developer tools.'
+                : mode === 'signup'
+                  ? 'Join MARUF APP STORE to save apps and post reviews.'
+                  : 'Enter your email address to receive a password reset link.'}
             </p>
           </div>
         </div>

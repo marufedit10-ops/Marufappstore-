@@ -250,6 +250,7 @@ service cloud.firestore {
         && (!('privacyPolicyUrl' in data) || isHttpsUrl(data.privacyPolicyUrl))
         && (!('pendingChanges' in data) || data.pendingChanges == null || isValidPendingChanges(data.pendingChanges))
         && (!('publishedAt' in data) || data.publishedAt == null || isBoundedString(data.publishedAt, 1, 64))
+        && (!('scheduledPublishAt' in data) || data.scheduledPublishAt == null || isBoundedString(data.scheduledPublishAt, 1, 64))
         && (!('featuredRank' in data) || data.featuredRank == null || (data.featuredRank is int && data.featuredRank >= 1 && data.featuredRank <= 100))
         && (!('adminNote' in data) || data.adminNote == null || isBoundedString(data.adminNote, 0, 600))
         && (!('rejectionReason' in data) || data.rejectionReason == null || isBoundedString(data.rejectionReason, 0, 600))
@@ -260,7 +261,8 @@ service cloud.firestore {
           'currentVersion', 'externalDownload', 'privacyPolicyUrl', 'permissionsSummary',
           'ageRating', 'sizeVerified', 'status', 'visible', 'pendingChanges',
           'rejectionReason', 'adminNote', 'featured', 'trending', 'featuredRank',
-          'avgRating', 'ratingCount', 'clickCount', 'createdAt', 'updatedAt', 'publishedAt'
+          'avgRating', 'ratingCount', 'clickCount', 'createdAt', 'updatedAt', 'publishedAt',
+          'scheduledPublishAt'
         ]);
     }
 
@@ -485,6 +487,9 @@ service cloud.firestore {
         && (!('defaultSort' in data) || data.defaultSort in ['popular', 'rating', 'recent'])
         && (!('enablePersonalizedRecommendations' in data) || data.enablePersonalizedRecommendations is bool)
         && (!('defaultReleaseNotifications' in data) || data.defaultReleaseNotifications is bool)
+        && (!('featureFlags' in data) || (data.featureFlags is map && data.featureFlags.size() <= 16))
+        && (!('homepageSections' in data) || (data.homepageSections is list && data.homepageSections.size() <= 16))
+        && (!('appOfTheDay' in data) || (data.appOfTheDay is map && data.appOfTheDay.size() <= 6))
         && data.keys().hasAll(['blockedDomains', 'submissionsOpen', 'announcementBanner'])
         && data.keys().hasOnly([
           'blockedDomains',
@@ -502,7 +507,10 @@ service cloud.firestore {
           'officialWebsite',
           'defaultSort',
           'enablePersonalizedRecommendations',
-          'defaultReleaseNotifications'
+          'defaultReleaseNotifications',
+          'featureFlags',
+          'homepageSections',
+          'appOfTheDay'
         ]);
     }
 
@@ -716,6 +724,49 @@ service cloud.firestore {
         && isBoundedString(data.createdAt, 1, 64)
         && data.keys().hasAll(['id', 'campaignId', 'appId', 'placement', 'eventType', 'visitorHash', 'isUnique', 'userId', 'createdAt'])
         && data.keys().hasOnly(['id', 'campaignId', 'appId', 'placement', 'eventType', 'visitorHash', 'isUnique', 'userId', 'createdAt']);
+    }
+
+    function isValidCuratedCollection(data, collectionId) {
+      return data.id == collectionId
+        && isBoundedString(data.title, 2, 80)
+        && isBoundedString(data.description, 0, 300)
+        && data.appIds is list && data.appIds.size() <= 40
+        && (!('accent' in data) || data.accent in ['gold', 'silver'])
+        && data.active is bool
+        && data.sortOrder is int && data.sortOrder >= 0 && data.sortOrder <= 1000
+        && isBoundedString(data.createdAt, 1, 64)
+        && isBoundedString(data.updatedAt, 1, 64)
+        && data.keys().hasAll(['id', 'title', 'description', 'appIds', 'active', 'sortOrder', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'title', 'description', 'appIds', 'accent', 'active', 'sortOrder', 'createdAt', 'updatedAt']);
+    }
+
+    function isValidFeatureRequest(data, requestId) {
+      return data.id == requestId
+        && isBoundedString(data.title, 4, 120)
+        && isBoundedString(data.details, 10, 1200)
+        && data.category in ['feature', 'app_request', 'security', 'ui', 'other']
+        && isValidId(data.authorId)
+        && isBoundedString(data.authorName, 1, 80)
+        && data.status in ['open', 'planned', 'in_progress', 'completed', 'declined']
+        && (!('adminNote' in data) || isBoundedString(data.adminNote, 0, 500))
+        && data.voterIds is list && data.voterIds.size() <= 500
+        && data.voteCount is int && data.voteCount >= 0 && data.voteCount <= 500
+        && isBoundedString(data.createdAt, 1, 64)
+        && isBoundedString(data.updatedAt, 1, 64)
+        && data.keys().hasAll(['id', 'title', 'details', 'category', 'authorId', 'authorName', 'status', 'voterIds', 'voteCount', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'title', 'details', 'category', 'authorId', 'authorName', 'status', 'adminNote', 'voterIds', 'voteCount', 'createdAt', 'updatedAt']);
+    }
+
+    function isValidUserCustomCollection(data, userId, listId) {
+      return data.id == listId
+        && data.userId == userId
+        && isBoundedString(data.name, 2, 60)
+        && (!('description' in data) || isBoundedString(data.description, 0, 240))
+        && data.appIds is list && data.appIds.size() <= 50
+        && isBoundedString(data.createdAt, 1, 64)
+        && isBoundedString(data.updatedAt, 1, 64)
+        && data.keys().hasAll(['id', 'userId', 'name', 'appIds', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'userId', 'name', 'description', 'appIds', 'createdAt', 'updatedAt']);
     }
 
     // --- Collection Rules ---
@@ -1373,6 +1424,68 @@ service cloud.firestore {
         && get(/databases/$(database)/documents/promotion_campaigns/$(incoming().campaignId)).data.paymentStatus == 'verified'
         && get(/databases/$(database)/documents/promotion_campaigns/$(incoming().campaignId)).data.adminApproved == true;
       allow update, delete: if false;
+    }
+
+    // --- Premium Storefront & Community Collections ---
+
+    // 7. Curated app collections (public active read, admin full CRUD)
+    match /app_collections/{collectionId} {
+      allow get: if isValidId(collectionId) && (existing().active == true || isAdmin());
+      allow list: if existing().active == true || isAdmin();
+      allow create, update: if isValidId(collectionId) && isAdmin() && isValidCuratedCollection(incoming(), collectionId);
+      allow delete: if isValidId(collectionId) && isAdmin();
+    }
+
+    // 8. Community feature requests (public read, verified submit/upvote-only, admin triage)
+    match /feature_requests/{requestId} {
+      allow get: if isValidId(requestId);
+      allow list: if true;
+      allow create: if isValidId(requestId)
+        && isVerifiedUser()
+        && incoming().authorId == request.auth.uid
+        && incoming().status == 'open'
+        && incoming().voteCount == 0
+        && incoming().voterIds.size() == 0
+        && !('adminNote' in incoming())
+        && isValidFeatureRequest(incoming(), requestId);
+      allow update: if isValidId(requestId)
+        && isValidFeatureRequest(incoming(), requestId)
+        && incoming().id == existing().id
+        && incoming().authorId == existing().authorId
+        && incoming().createdAt == existing().createdAt
+        && (
+          isAdmin() || (
+            isVerifiedUser()
+            && incoming().diff(existing()).affectedKeys().hasOnly(['voterIds', 'voteCount', 'updatedAt'])
+            && incoming().voteCount == incoming().voterIds.size()
+            && (
+              (
+                !(request.auth.uid in existing().voterIds)
+                && request.auth.uid in incoming().voterIds
+                && incoming().voterIds.size() == existing().voterIds.size() + 1
+                && incoming().voterIds.hasAll(existing().voterIds)
+              ) || (
+                request.auth.uid in existing().voterIds
+                && !(request.auth.uid in incoming().voterIds)
+                && incoming().voterIds.size() == existing().voterIds.size() - 1
+                && existing().voterIds.hasAll(incoming().voterIds)
+              )
+            )
+          )
+        );
+      allow delete: if isValidId(requestId) && isAdmin();
+    }
+
+    // 9. Private user custom app collections (strict owner/admin isolation)
+    match /user_collections/{userId}/lists/{listId} {
+      allow get: if isValidId(userId) && isValidId(listId) && isSignedIn() && (request.auth.uid == userId || isAdmin());
+      allow list: if isValidId(userId) && isSignedIn() && (request.auth.uid == userId || isAdmin());
+      allow create, update: if isValidId(userId)
+        && isValidId(listId)
+        && isSignedIn()
+        && request.auth.uid == userId
+        && isValidUserCustomCollection(incoming(), userId, listId);
+      allow delete: if isValidId(userId) && isValidId(listId) && isSignedIn() && (request.auth.uid == userId || isAdmin());
     }
   }
 }

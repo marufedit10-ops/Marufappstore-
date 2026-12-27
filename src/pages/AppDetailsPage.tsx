@@ -15,6 +15,7 @@ import {
   Flag,
   AlertTriangle,
   Download,
+  GitCompareArrows,
   Share2,
   X,
 } from 'lucide-react';
@@ -42,6 +43,7 @@ export function AppDetailsPage() {
     toggleWishlist,
     submitReview,
     replyToReview,
+    featureFlags,
   } = useStore();
   const { user } = useAuth();
   const { notify } = useToast();
@@ -221,6 +223,16 @@ export function AppDetailsPage() {
         </button>
 
         <div className="flex items-center gap-1.5 sm:gap-2">
+          {featureFlags.appComparison && (
+            <Link
+              to={`/compare?apps=${encodeURIComponent(app.id)}`}
+              aria-label="Compare app"
+              title="Compare this app"
+              className="w-8.5 h-8.5 sm:w-10 sm:h-10 rounded-full glass-subtle flex items-center justify-center text-[#F7F7FA] hover:text-[#F4CF6A] hover:border-[#F4CF6A]/45 transition-colors"
+            >
+              <GitCompareArrows className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
+            </Link>
+          )}
           <button
             type="button"
             aria-label="Share app link"
@@ -281,7 +293,11 @@ export function AppDetailsPage() {
             {app.name}
           </h1>
           <Link
-            to={`/search?q=${encodeURIComponent(app.developerName)}`}
+            to={
+              featureFlags.developerPortfolio
+                ? `/developer/${encodeURIComponent(app.developerId)}`
+                : `/search?q=${encodeURIComponent(app.developerName)}`
+            }
             className="inline-flex items-center gap-1.5 text-xs sm:text-sm font-medium text-[#F4CF6A] hover:underline"
           >
             <span>{app.developerName}</span>

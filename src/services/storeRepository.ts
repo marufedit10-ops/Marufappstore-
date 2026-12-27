@@ -100,8 +100,24 @@ export const firestoreRepo = {
       async () => {
         const started = performance.now();
         try {
-          const q = query(collection(firebaseDb, path), where('status', '==', 'published'), limit(24));
-          const snap = await getDocs(q);
+          let snap;
+          try {
+            const q = query(
+              collection(firebaseDb, path),
+              where('status', '==', 'published'),
+              orderBy('updatedAt', 'desc'),
+              limit(24),
+            );
+            snap = await getDocs(q);
+          } catch {
+            // Safe fallback if composite index is still building in Firebase Console
+            const fallbackQ = query(
+              collection(firebaseDb, path),
+              where('status', '==', 'published'),
+              limit(24),
+            );
+            snap = await getDocs(fallbackQ);
+          }
           recordFirebaseRead(path, snap.size, performance.now() - started);
           return snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<AppListing, 'id'>) }));
         } catch (error) {
@@ -241,6 +257,15 @@ export const firestoreRepo = {
               typeof data.defaultReleaseNotifications === 'boolean'
                 ? data.defaultReleaseNotifications
                 : true,
+            allowedDownloadDomains: Array.isArray(data.allowedDownloadDomains)
+              ? data.allowedDownloadDomains
+              : [],
+            enforceDownloadAllowlist: Boolean(data.enforceDownloadAllowlist),
+            featureFlags:
+              data.featureFlags && typeof data.featureFlags === 'object' ? data.featureFlags : undefined,
+            homepageSections: Array.isArray(data.homepageSections) ? data.homepageSections : undefined,
+            appOfTheDay:
+              data.appOfTheDay && typeof data.appOfTheDay === 'object' ? data.appOfTheDay : undefined,
           };
         } catch (error) {
           recordFirebaseError(path, 'get', error);
@@ -373,8 +398,14 @@ export const firestoreRepo = {
   async fetchAllDownloadLogsAdmin(): Promise<DownloadLogEntry[]> {
     const path = 'downloadLogs';
     try {
-      const q = query(collection(firebaseDb, path), limit(500));
-      const snap = await getDocs(q);
+      let snap;
+      try {
+        const q = query(collection(firebaseDb, path), orderBy('createdAt', 'desc'), limit(150));
+        snap = await getDocs(q);
+      } catch {
+        const fallbackQ = query(collection(firebaseDb, path), limit(150));
+        snap = await getDocs(fallbackQ);
+      }
       return snap.docs
         .map((d) => ({ id: d.id, ...(d.data() as Omit<DownloadLogEntry, 'id'>) }))
         .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
@@ -384,11 +415,12 @@ export const firestoreRepo = {
   },
 
   async fetchAllReviewsAdmin(appIds: string[]): Promise<AppReview[]> {
-    const boundedIds = appIds.slice(0, 40);
+    // Bounded fan-out (max 12 apps x 20 reviews) to avoid 40-query N+1 bursts on Admin load.
+    const boundedIds = appIds.slice(0, 12);
     const results = await Promise.all(
       boundedIds.map(async (appId) => {
         try {
-          const snap = await getDocs(query(collection(firebaseDb, `apps/${appId}/reviews`), limit(30)));
+          const snap = await getDocs(query(collection(firebaseDb, `apps/${appId}/reviews`), limit(20)));
           return snap.docs.map((d) => d.data() as AppReview);
         } catch {
           return [];
@@ -409,13 +441,21 @@ export const firestoreRepo = {
     auditLogs: AuditLog[];
   }> {
     try {
+      const safeOrderedQuery = async (colName: string, field: string, maxDocs: number) => {
+        try {
+          return await getDocs(query(collection(firebaseDb, colName), orderBy(field, 'desc'), limit(maxDocs)));
+        } catch {
+          return await getDocs(query(collection(firebaseDb, colName), limit(maxDocs)));
+        }
+      };
+
       const [usersSnap, devsSnap, subsSnap, appsSnap, reportsSnap, logsSnap] = await Promise.all([
         getDocs(query(collection(firebaseDb, 'users'), limit(150))),
         getDocs(query(collection(firebaseDb, 'developers'), limit(150))),
-        getDocs(query(collection(firebaseDb, 'app_submissions'), limit(200))),
+        safeOrderedQuery('app_submissions', 'submittedAt', 150),
         getDocs(query(collection(firebaseDb, 'developerApplications'), limit(60))),
-        getDocs(query(collection(firebaseDb, 'reports'), limit(100))),
-        getDocs(query(collection(firebaseDb, 'auditLogs'), limit(120))),
+        safeOrderedQuery('reports', 'createdAt', 100),
+        safeOrderedQuery('auditLogs', 'createdAt', 120),
       ]);
       return {
         users: usersSnap.docs.map((d) => d.data() as UserProfile),
@@ -426,7 +466,9 @@ export const firestoreRepo = {
           .map((d) => ({ id: d.id, ...(d.data() as Omit<AppSubmissionRecord, 'id'>) }))
           .sort((a, b) => new Date(b.submittedAt).getTime() - new Date(a.submittedAt).getTime()),
         developerApplications: appsSnap.docs.map((d) => d.data() as DeveloperApplication),
-        reports: reportsSnap.docs.map((d) => d.data() as AppReport),
+        reports: reportsSnap.docs
+          .map((d) => d.data() as AppReport)
+          .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()),
         auditLogs: logsSnap.docs
           .map((d) => d.data() as AuditLog)
           .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()),

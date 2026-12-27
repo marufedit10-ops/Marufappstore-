@@ -69,6 +69,7 @@ import { AdminPromotionManagement } from '../../components/promotions/AdminPromo
 import { AdminPaymentMethodsPanel } from '../../components/admin/AdminPaymentMethodsPanel';
 import { AdminFirebaseMonitorPanel } from '../../components/admin/AdminFirebaseMonitorPanel';
 import { AdminSecurityPanel } from '../../components/admin/AdminSecurityPanel';
+import { AdminPremiumManagerPanel } from '../../components/admin/AdminPremiumManagerPanel';
 
 export function AdminDashboardPage() {
   const { user, authReady, signOut } = useAuth();
@@ -2322,6 +2323,11 @@ export function AdminDashboardPage() {
                             <span className="text-xs font-normal text-[#F4CF6A]">
                               · {report.type.replace('_', ' ')}
                             </span>
+                            {reports.filter((r) => r.appId === report.appId).length > 1 && (
+                              <span className="ml-2 text-[11px] font-semibold text-rose-300">
+                                ({reports.filter((r) => r.appId === report.appId).length} total reports)
+                              </span>
+                            )}
                           </h2>
                           <p className="text-xs text-[#74747F] mt-0.5">
                             By {report.reporterName} · {formatDate(report.createdAt)} · Status:{' '}
@@ -2782,6 +2788,11 @@ export function AdminDashboardPage() {
           {/* ==================== FIREBASE MONITORING ==================== */}
           {section === 'firebase-monitor' && (
             <AdminFirebaseMonitorPanel />
+          )}
+
+          {/* ==================== PREMIUM CONTROLS ==================== */}
+          {section === 'premium-controls' && (
+            <AdminPremiumManagerPanel />
           )}
 
           {/* ==================== 12. MAINTENANCE MODE ==================== */}

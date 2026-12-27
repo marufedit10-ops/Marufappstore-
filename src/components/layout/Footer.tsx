@@ -45,6 +45,31 @@ export function Footer() {
                     Top Rated
                   </Link>
                 </li>
+                <li>
+                  <Link to="/assistant" className="hover:text-[#F4CF6A] transition-colors">
+                    App Assistant
+                  </Link>
+                </li>
+                <li>
+                  <Link to="/compare" className="hover:text-[#F4CF6A] transition-colors">
+                    Compare Apps
+                  </Link>
+                </li>
+                <li>
+                  <Link to="/collections" className="hover:text-[#F4CF6A] transition-colors">
+                    Collections
+                  </Link>
+                </li>
+                <li>
+                  <Link to="/timeline" className="hover:text-[#F4CF6A] transition-colors">
+                    Update Timeline
+                  </Link>
+                </li>
+                <li>
+                  <Link to="/requests" className="hover:text-[#F4CF6A] transition-colors">
+                    Community Requests
+                  </Link>
+                </li>
               </ul>
             </div>
 

@@ -19,6 +19,12 @@ import { AccountPage } from './pages/AccountPage';
 import { PolicyPage } from './pages/PolicyPage';
 import { DeveloperDashboardPage } from './pages/developer/DeveloperDashboardPage';
 import { AdminDashboardPage } from './pages/admin/AdminDashboardPage';
+import { AssistantPage } from './pages/AssistantPage';
+import { ComparePage } from './pages/ComparePage';
+import { CollectionsPage } from './pages/CollectionsPage';
+import { TimelinePage } from './pages/TimelinePage';
+import { FeatureRequestsPage } from './pages/FeatureRequestsPage';
+import { DeveloperPortfolioPage } from './pages/DeveloperPortfolioPage';
 
 function AppShell() {
   const { settings } = useStore();
@@ -78,6 +84,12 @@ function AppShell() {
           <Route path="/policy" element={<PolicyPage />} />
           <Route path="/privacy" element={<PolicyPage />} />
           <Route path="/developer" element={<DeveloperDashboardPage />} />
+          <Route path="/developer/:uid" element={<DeveloperPortfolioPage />} />
+          <Route path="/assistant" element={<AssistantPage />} />
+          <Route path="/compare" element={<ComparePage />} />
+          <Route path="/collections" element={<CollectionsPage />} />
+          <Route path="/timeline" element={<TimelinePage />} />
+          <Route path="/requests" element={<FeatureRequestsPage />} />
           <Route path="/admin" element={<AdminDashboardPage />} />
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>

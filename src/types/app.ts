@@ -105,6 +105,7 @@ export interface AppListing {
   createdAt: string;
   updatedAt: string;
   publishedAt: string | null;
+  scheduledPublishAt?: string | null;
 }
 
 export interface AppSubmissionRecord {

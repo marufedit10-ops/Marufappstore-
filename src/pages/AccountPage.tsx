@@ -37,6 +37,7 @@ import { AppIconTile } from '../components/apps/AppIconTile';
 import { MarufLogoMark } from '../components/brand/MarufLogoMark';
 import { AboutAppSection } from '../components/brand/AboutAppSection';
 import { DiscoverySettingsPanel } from '../components/settings/DiscoverySettingsPanel';
+import { UserCollectionsSection } from '../components/account/UserCollectionsSection';
 
 type ProfilePanel =
   | 'downloads'
@@ -730,6 +731,7 @@ export function AccountPage() {
             </Link>
           </div>
         )}
+        <UserCollectionsSection />
       </ProfileCardModal>
 
       <ProfileCardModal

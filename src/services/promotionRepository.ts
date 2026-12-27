@@ -6,6 +6,7 @@ import {
   getDocs,
   increment,
   limit,
+  orderBy,
   query,
   setDoc,
   updateDoc,
@@ -282,14 +283,22 @@ export const promotionRepo = {
     events: PromotionEvent[];
   }> {
     try {
+      const safeOrderedQuery = async (colName: string, field: string, maxDocs: number) => {
+        try {
+          return await getDocs(query(collection(firebaseDb, colName), orderBy(field, 'desc'), limit(maxDocs)));
+        } catch {
+          return await getDocs(query(collection(firebaseDb, colName), limit(maxDocs)));
+        }
+      };
+
       const [pkgSnap, placeSnap, setSnap, methodSnap, campSnap, paySnap, evtSnap] = await Promise.all([
         getDocs(query(collection(firebaseDb, 'promotion_packages'), limit(50))),
         getDocs(query(collection(firebaseDb, 'promotion_placements'), limit(10))),
         getDoc(doc(firebaseDb, 'promotion_settings', 'general')),
         getDocs(query(collection(firebaseDb, 'payment_methods'), limit(50))),
-        getDocs(query(collection(firebaseDb, 'promotion_campaigns'), limit(200))),
-        getDocs(query(collection(firebaseDb, 'promotion_payments'), limit(200))),
-        getDocs(query(collection(firebaseDb, 'promotion_events'), limit(200))),
+        safeOrderedQuery('promotion_campaigns', 'createdAt', 150),
+        safeOrderedQuery('promotion_payments', 'submittedAt', 150),
+        safeOrderedQuery('promotion_events', 'createdAt', 120),
       ]);
 
       const byId = new Map<string, PromotionPlacementConfig>();
