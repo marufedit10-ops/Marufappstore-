@@ -99,6 +99,7 @@ export function SmartMediaImage({
         alt={alt}
         referrerPolicy="no-referrer"
         loading={loading}
+        decoding="async"
         onLoad={(e) => {
           setStatus('loaded');
           reportAspect(e.currentTarget);

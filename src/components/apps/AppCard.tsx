@@ -36,7 +36,9 @@ export function AppCard({ app, showImage = false }: AppCardProps) {
                 alt=""
                 aria-hidden="true"
                 referrerPolicy="no-referrer"
-                className="absolute inset-0 w-full h-full object-cover scale-110 blur-xl opacity-50"
+                loading="lazy"
+                decoding="async"
+                className="absolute inset-0 w-full h-full object-cover scale-105 blur-md opacity-45"
               />
               <div aria-hidden="true" className="absolute inset-0 bg-black/25" />
             </>

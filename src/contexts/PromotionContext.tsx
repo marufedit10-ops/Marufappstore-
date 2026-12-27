@@ -273,11 +273,18 @@ export function PromotionProvider({ children }: { children: ReactNode }) {
     void loadPromotions();
   }, [authReady, loadPromotions]);
 
+  const campaignsRef = useRef<PromotionCampaign[]>(campaigns);
+  const failedReconcileIdsRef = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    campaignsRef.current = campaigns;
+  }, [campaigns]);
+
   // Automatic client-assisted schedule reconciliation for verified+approved campaigns when Admin loads
   useEffect(() => {
     if (user?.role !== 'admin' || loadingPromotions || campaigns.length === 0) return;
     const nowIso = new Date().toISOString();
     const pendingUpdates = campaigns
+      .filter((c) => !failedReconcileIdsRef.current.has(c.id))
       .map((c) => ({ campaign: c, nextStatus: computeScheduledTransition(c, nowIso) }))
       .filter((item): item is { campaign: PromotionCampaign; nextStatus: PromotionCampaignStatus } =>
         Boolean(item.nextStatus),
@@ -293,20 +300,25 @@ export function PromotionProvider({ children }: { children: ReactNode }) {
 
     void Promise.all(
       pendingUpdates.map((u) =>
-        promotionRepo.updateCampaignFields(u.campaign.id, {
-          status: u.nextStatus,
-          updatedAt: nowIso,
-        }),
+        promotionRepo
+          .updateCampaignFields(u.campaign.id, {
+            status: u.nextStatus,
+            updatedAt: nowIso,
+          })
+          .catch(() => {
+            failedReconcileIdsRef.current.add(u.campaign.id);
+          }),
       ),
     );
   }, [user?.role, loadingPromotions, campaigns]);
 
   // Keep local storefront/developer views synchronized when a campaign crosses its endAt timestamp
+  const hasCampaigns = campaigns.length > 0;
   useEffect(() => {
-    if (campaigns.length === 0) return;
+    if (!hasCampaigns) return;
     const timer = window.setInterval(() => {
       const nowIso = new Date().toISOString();
-      const changes = campaigns
+      const changes = campaignsRef.current
         .map((c) => ({ id: c.id, nextStatus: computeScheduledTransition(c, nowIso) }))
         .filter((x): x is { id: string; nextStatus: PromotionCampaignStatus } => Boolean(x.nextStatus));
       if (changes.length === 0) return;
@@ -319,7 +331,7 @@ export function PromotionProvider({ children }: { children: ReactNode }) {
       );
     }, 30_000);
     return () => window.clearInterval(timer);
-  }, [campaigns]);
+  }, [hasCampaigns]);
 
   const createCampaign = useCallback(
     async (

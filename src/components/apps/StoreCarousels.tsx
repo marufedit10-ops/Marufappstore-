@@ -35,7 +35,9 @@ function AdaptiveBannerMedia({
             alt=""
             aria-hidden="true"
             referrerPolicy="no-referrer"
-            className="absolute inset-0 w-full h-full object-cover scale-110 blur-2xl opacity-55"
+            loading="lazy"
+            decoding="async"
+            className="absolute inset-0 w-full h-full object-cover scale-105 blur-md opacity-50"
           />
           <div aria-hidden="true" className="absolute inset-0 bg-black/30" />
         </>

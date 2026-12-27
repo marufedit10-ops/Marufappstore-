@@ -106,7 +106,8 @@ export function AppIconTile({
           src={iconUrl}
           alt={name ? `${name} icon` : 'App icon'}
           referrerPolicy="no-referrer"
-          loading="eager"
+          loading="lazy"
+          decoding="async"
           onLoad={() => setImgState('loaded')}
           onError={() => setImgState('error')}
           className={`w-full h-full object-cover transition-opacity duration-200 ${

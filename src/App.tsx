@@ -51,7 +51,11 @@ function AppShell() {
   }
 
   if (pathname === '/admin' && user?.role === 'admin') {
-    return <AdminDashboardPage />;
+    return (
+      <ErrorBoundary variant="route" resetKey={pathname}>
+        <AdminDashboardPage />
+      </ErrorBoundary>
+    );
   }
 
   const hideFooter =
@@ -69,30 +73,32 @@ function AppShell() {
       <SplashScreen />
       <Navbar />
       <main className="flex-1 pb-20 md:pb-8">
-        <Routes>
-          <Route path="/" element={<HomePage />} />
-          <Route path="/explore" element={<ExplorePage />} />
-          <Route path="/games" element={<ExplorePage />} />
-          <Route path="/apps" element={<ExplorePage />} />
-          <Route path="/search" element={<SearchPage />} />
-          <Route path="/profile" element={<AccountPage />} />
-          <Route path="/you" element={<AccountPage />} />
-          <Route path="/account" element={<AccountPage />} />
-          <Route path="/apps/:slug" element={<AppDetailsPage />} />
-          <Route path="/go/:slug" element={<OutboundRedirectPage />} />
-          <Route path="/auth" element={<AuthPage />} />
-          <Route path="/policy" element={<PolicyPage />} />
-          <Route path="/privacy" element={<PolicyPage />} />
-          <Route path="/developer" element={<DeveloperDashboardPage />} />
-          <Route path="/developer/:uid" element={<DeveloperPortfolioPage />} />
-          <Route path="/assistant" element={<AssistantPage />} />
-          <Route path="/compare" element={<ComparePage />} />
-          <Route path="/collections" element={<CollectionsPage />} />
-          <Route path="/timeline" element={<TimelinePage />} />
-          <Route path="/requests" element={<FeatureRequestsPage />} />
-          <Route path="/admin" element={<AdminDashboardPage />} />
-          <Route path="*" element={<Navigate to="/" replace />} />
-        </Routes>
+        <ErrorBoundary variant="route" resetKey={pathname}>
+          <Routes>
+            <Route path="/" element={<HomePage />} />
+            <Route path="/explore" element={<ExplorePage />} />
+            <Route path="/games" element={<ExplorePage />} />
+            <Route path="/apps" element={<ExplorePage />} />
+            <Route path="/search" element={<SearchPage />} />
+            <Route path="/profile" element={<AccountPage />} />
+            <Route path="/you" element={<AccountPage />} />
+            <Route path="/account" element={<AccountPage />} />
+            <Route path="/apps/:slug" element={<AppDetailsPage />} />
+            <Route path="/go/:slug" element={<OutboundRedirectPage />} />
+            <Route path="/auth" element={<AuthPage />} />
+            <Route path="/policy" element={<PolicyPage />} />
+            <Route path="/privacy" element={<PolicyPage />} />
+            <Route path="/developer" element={<DeveloperDashboardPage />} />
+            <Route path="/developer/:uid" element={<DeveloperPortfolioPage />} />
+            <Route path="/assistant" element={<AssistantPage />} />
+            <Route path="/compare" element={<ComparePage />} />
+            <Route path="/collections" element={<CollectionsPage />} />
+            <Route path="/timeline" element={<TimelinePage />} />
+            <Route path="/requests" element={<FeatureRequestsPage />} />
+            <Route path="/admin" element={<AdminDashboardPage />} />
+            <Route path="*" element={<Navigate to="/" replace />} />
+          </Routes>
+        </ErrorBoundary>
       </main>
       {!hideFooter && <Footer />}
     </div>

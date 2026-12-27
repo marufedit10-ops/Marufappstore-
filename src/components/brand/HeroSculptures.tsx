@@ -13,12 +13,12 @@ export function MarufCubeSculpture({ compact = false }: { compact?: boolean }) {
         compact ? 'w-28 h-28 sm:w-52 sm:h-52' : 'w-[104px] h-[96px] sm:w-68 sm:h-60'
       } ${scaleClass}`}
     >
-      {/* Ambient gold radial bloom */}
+      {/* Ambient gold radial bloom (lightweight gradient — avoids heavy blur-3xl GPU layer on mobile) */}
       <div
-        className="absolute inset-1 sm:inset-4 rounded-full blur-2xl sm:blur-3xl opacity-75"
+        className="absolute -inset-2 sm:inset-0 rounded-full opacity-80"
         style={{
           background:
-            'radial-gradient(circle, rgba(242,199,94,0.46) 0%, rgba(201,152,46,0.18) 48%, transparent 72%)',
+            'radial-gradient(circle, rgba(242,199,94,0.34) 0%, rgba(201,152,46,0.14) 40%, transparent 70%)',
         }}
       />
 
@@ -104,7 +104,7 @@ export function MarufCubeSculpture({ compact = false }: { compact?: boolean }) {
       {/* FRONT arc of the tilted golden orbit ring (curves in front of the cube!) */}
       <svg
         viewBox="0 0 280 180"
-        className="absolute inset-0 w-full h-full z-20 maruf-orbit"
+        className="absolute inset-0 w-full h-full z-20 maruf-orbit drop-shadow-[0_0_6px_rgba(244,207,106,0.65)]"
         fill="none"
       >
         <defs>
@@ -113,13 +113,6 @@ export function MarufCubeSculpture({ compact = false }: { compact?: boolean }) {
             <stop offset="50%" stopColor="#FFF6CE" stopOpacity="0.98" />
             <stop offset="100%" stopColor="#D89E28" stopOpacity="0.65" />
           </linearGradient>
-          <filter id="gold-glow" x="-20%" y="-20%" width="140%" height="140%">
-            <feGaussianBlur stdDeviation="3" result="blur" />
-            <feMerge>
-              <feMergeNode in="blur" />
-              <feMergeNode in="SourceGraphic" />
-            </feMerge>
-          </filter>
         </defs>
         <g transform="rotate(-18 140 90)">
           <path
@@ -127,7 +120,6 @@ export function MarufCubeSculpture({ compact = false }: { compact?: boolean }) {
             stroke="url(#orbit-front)"
             strokeWidth="3.8"
             strokeLinecap="round"
-            filter="url(#gold-glow)"
           />
         </g>
       </svg>
@@ -145,10 +137,10 @@ export function MarufFolderSculpture() {
       className="relative w-24 h-20 sm:w-52 sm:h-40 flex items-center justify-center select-none pointer-events-none shrink-0"
     >
       <div
-        className="absolute inset-1 sm:inset-2 rounded-full blur-xl sm:blur-2xl opacity-75"
+        className="absolute -inset-1 sm:inset-0 rounded-full opacity-80"
         style={{
           background:
-            'radial-gradient(circle, rgba(242,199,94,0.42) 0%, rgba(201,152,46,0.14) 55%, transparent 75%)',
+            'radial-gradient(circle, rgba(242,199,94,0.34) 0%, rgba(201,152,46,0.12) 48%, transparent 72%)',
         }}
       />
 

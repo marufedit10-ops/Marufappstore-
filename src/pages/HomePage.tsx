@@ -581,9 +581,10 @@ export function HomePage() {
 
       {homepageSections
         .filter((s) => s.enabled)
-        .map((s) => (
-          <Fragment key={s.key}>{sectionRenderers[s.key]()}</Fragment>
-        ))}
+        .map((s) => {
+          const render = sectionRenderers[s.key];
+          return render ? <Fragment key={s.key}>{render()}</Fragment> : null;
+        })}
     </div>
   );
 }
