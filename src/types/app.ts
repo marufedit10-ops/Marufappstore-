@@ -106,6 +106,14 @@ export interface AppListing {
   updatedAt: string;
   publishedAt: string | null;
   scheduledPublishAt?: string | null;
+  alternativeNames?: string[];
+  searchKeywords?: string[];
+  searchTokens?: string[];
+  previousStatus?: AppStatus | null;
+  archivedAt?: string | null;
+  deletedAt?: string | null;
+  deletedBy?: string | null;
+  softDeleted?: boolean;
 }
 
 export interface AppSubmissionRecord {

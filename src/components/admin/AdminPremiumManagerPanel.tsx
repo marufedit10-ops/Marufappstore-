@@ -76,31 +76,42 @@ export function AdminPremiumManagerPanel() {
 
   const publishedApps = apps.filter((a) => a.status === 'published');
 
-  const toggleFlag = (key: keyof FeatureFlags) => {
+  const toggleFlag = async (key: keyof FeatureFlags) => {
     const nextFlags: FeatureFlags = {
       ...DEFAULT_FEATURE_FLAGS,
       ...featureFlags,
       [key]: !featureFlags[key],
     };
-    updateSettings({ ...settings, featureFlags: nextFlags });
+    const res = await updateSettings({ ...settings, featureFlags: nextFlags });
+    if (!res.ok) {
+      notify(res.error || 'Could not update feature toggle.', 'error');
+      return;
+    }
     notify(`${key} ${nextFlags[key] ? 'enabled' : 'disabled'}.`, 'success');
   };
 
-  const toggleSection = (key: (typeof homepageSections)[number]['key']) => {
+  const toggleSection = async (key: (typeof homepageSections)[number]['key']) => {
     const nextSections = homepageSections.map((s) =>
       s.key === key ? { ...s, enabled: !s.enabled } : s,
     );
-    updateSettings({ ...settings, homepageSections: nextSections });
+    const res = await updateSettings({ ...settings, homepageSections: nextSections });
+    if (!res.ok) {
+      notify(res.error || 'Could not update homepage layout.', 'error');
+      return;
+    }
     notify('Homepage layout updated.', 'success');
   };
 
-  const reorderSection = (key: (typeof homepageSections)[number]['key'], dir: 'up' | 'down') => {
+  const reorderSection = async (key: (typeof homepageSections)[number]['key'], dir: 'up' | 'down') => {
     const nextSections = moveHomepageSection(homepageSections, key, dir);
-    updateSettings({ ...settings, homepageSections: nextSections });
+    const res = await updateSettings({ ...settings, homepageSections: nextSections });
+    if (!res.ok) {
+      notify(res.error || 'Could not reorder homepage section.', 'error');
+    }
   };
 
-  const saveAppOfTheDay = () => {
-    updateSettings({
+  const saveAppOfTheDay = async () => {
+    const res = await updateSettings({
       ...settings,
       appOfTheDay: {
         appId: aotdAppId || null,
@@ -108,6 +119,10 @@ export function AdminPremiumManagerPanel() {
         featuredDate: new Date().toISOString().slice(0, 10),
       },
     });
+    if (!res.ok) {
+      notify(res.error || 'Could not save App of the Day.', 'error');
+      return;
+    }
     notify('App of the Day saved.', 'success');
   };
 

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { useSearchParams, Link, useNavigate } from 'react-router-dom';
 import {
   ArrowLeft,
@@ -7,16 +7,18 @@ import {
   RotateCcw,
   Search,
   SlidersHorizontal,
+  Sparkles,
   TrendingUp,
   X,
 } from 'lucide-react';
-import {
-  CATEGORIES,
-  getCategoryMeta,
-  normalizeCategorySlug,
-} from '../config/brand';
+import { CATEGORIES, getCategoryMeta } from '../config/brand';
 import { useStore } from '../contexts/StoreContext';
-import { filterAndSortApps, isAppVisible } from '../utils/catalog';
+import { isAppVisible } from '../utils/catalog';
+import {
+  getSearchSuggestions,
+  searchAppsIntelligent,
+} from '../utils/intelligentSearch';
+import { recordLocalSearchQuery } from '../utils/searchAnalytics';
 import {
   clearRecentSearches,
   loadRecentSearches,
@@ -39,13 +41,15 @@ const FALLBACK_TERMS = [
 ];
 
 export function SearchPage() {
-  const { apps, settings, hasMoreApps, loadingMoreApps, loadMoreApps } = useStore();
+  const { apps, settings, isAppLiveNow, hasMoreApps, loadingMoreApps, loadMoreApps } = useStore();
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const [recentSearches, setRecentSearches] = useState<string[]>(loadRecentSearches);
   const [defaultSortPref, setDefaultSortPref] = useState<DiscoverySortOption>(
     () => loadUserPreferences({ defaultSort: settings.defaultSort || 'popular' }).defaultSort,
   );
+  const [suggestionsOpen, setSuggestionsOpen] = useState(false);
+  const debounceTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
     const sync = () => {
@@ -62,14 +66,26 @@ export function SearchPage() {
   const query = searchParams.get('q') || '';
   const category = searchParams.get('category') || 'all';
   const appType = (searchParams.get('type') as 'all' | 'app' | 'game') || 'all';
-  const sortParam = searchParams.get('sort') as DiscoverySortOption | null;
+  const sortRaw = searchParams.get('sort');
   const sortBy: DiscoverySortOption =
-    sortParam === 'popular' || sortParam === 'rating' || sortParam === 'recent'
-      ? sortParam
+    sortRaw === 'popular' || sortRaw === 'rating' || sortRaw === 'recent'
+      ? sortRaw
       : defaultSortPref;
   const verifiedOnly = searchParams.get('verified') === '1';
 
   const [draft, setDraft] = useState(query);
+
+  useEffect(() => {
+    setDraft(query);
+  }, [query]);
+
+  useEffect(() => {
+    return () => {
+      if (debounceTimerRef.current !== null) {
+        window.clearTimeout(debounceTimerRef.current);
+      }
+    };
+  }, []);
 
   const updateParam = (key: string, value: string | null) => {
     const next = new URLSearchParams(searchParams);
@@ -82,12 +98,28 @@ export function SearchPage() {
   };
 
   const commitSearch = (term: string) => {
+    if (debounceTimerRef.current !== null) {
+      window.clearTimeout(debounceTimerRef.current);
+      debounceTimerRef.current = null;
+    }
     const clean = term.trim();
     setDraft(clean);
+    setSuggestionsOpen(false);
     updateParam('q', clean || null);
     if (clean.length >= 2) {
       setRecentSearches(saveRecentSearch(clean));
     }
+  };
+
+  const handleDraftChange = (value: string) => {
+    setDraft(value);
+    setSuggestionsOpen(true);
+    if (debounceTimerRef.current !== null) {
+      window.clearTimeout(debounceTimerRef.current);
+    }
+    debounceTimerRef.current = window.setTimeout(() => {
+      updateParam('q', value.trim() || null);
+    }, 220);
   };
 
   const handleSubmit = (e: FormEvent) => {
@@ -95,38 +127,77 @@ export function SearchPage() {
     commitSearch(draft);
   };
 
-  const results = useMemo(
-    () =>
-      filterAndSortApps(apps, {
-        query,
-        category,
-        appType,
-        sortBy,
-        verifiedOnly,
-        publishedOnly: true,
-      }),
-    [apps, query, category, appType, sortBy, verifiedOnly],
+  const visibleApps = useMemo(
+    () => apps.filter((a) => isAppVisible(a) && isAppLiveNow(a)),
+    [apps, isAppLiveNow],
   );
 
-  const visibleApps = useMemo(() => apps.filter(isAppVisible), [apps]);
+  const intelligent = useMemo(
+    () =>
+      searchAppsIntelligent(visibleApps, query, {
+        categorySlug: category,
+        appType,
+        config: settings.searchConfig,
+        isLiveCheck: isAppLiveNow,
+      }),
+    [visibleApps, query, category, appType, settings.searchConfig, isAppLiveNow],
+  );
+
+  const directResults = useMemo(() => {
+    let list = intelligent.exactOrRelevant.map((r) => r.app);
+    if (verifiedOnly) {
+      list = list.filter((a) => a.developerVerified);
+    }
+    // Preserve relevance order when actively searching unless user explicitly overrides sort
+    if (!query.trim() || sortRaw) {
+      if (sortBy === 'popular') {
+        list = [...list].sort((a, b) => (b.clickCount || 0) - (a.clickCount || 0));
+      } else if (sortBy === 'rating') {
+        list = [...list].sort((a, b) => (b.avgRating || 0) - (a.avgRating || 0));
+      } else if (sortBy === 'recent') {
+        list = [...list].sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || ''));
+      }
+    }
+    return list;
+  }, [intelligent.exactOrRelevant, verifiedOnly, query, sortRaw, sortBy]);
+
+  const similarApps = useMemo(() => {
+    const seen = new Set(directResults.map((a) => a.id));
+    let list = intelligent.similarApps.map((r) => r.app).filter((a) => !seen.has(a.id));
+    if (verifiedOnly) {
+      list = list.filter((a) => a.developerVerified);
+    }
+    return list;
+  }, [intelligent.similarApps, directResults, verifiedOnly]);
+
+  const bestMatchApp = useMemo(() => {
+    if (!query.trim() || !intelligent.bestMatch) return null;
+    if (verifiedOnly && !intelligent.bestMatch.app.developerVerified) return null;
+    return intelligent.bestMatch.app;
+  }, [query, intelligent.bestMatch, verifiedOnly]);
+
+  // Record completed search query once per session (zero per-keystroke Firestore writes)
+  useEffect(() => {
+    const clean = query.trim();
+    if (clean.length < 2) return;
+    const isZero = directResults.length === 0 && similarApps.length === 0;
+    recordLocalSearchQuery(clean, isZero);
+  }, [query, directResults.length, similarApps.length]);
 
   const popularApps = useMemo(
-    () => filterAndSortApps(visibleApps, { sortBy: 'popular', publishedOnly: true }).slice(0, 5),
+    () =>
+      visibleApps
+        .slice()
+        .sort((a, b) => (b.clickCount || 0) - (a.clickCount || 0))
+        .slice(0, 5),
     [visibleApps],
   );
 
   const suggestions = useMemo(() => {
-    const q = draft.trim().toLowerCase();
-    if (q.length < 1 || q === query.toLowerCase()) return [];
-    return visibleApps
-      .filter(
-        (a) =>
-          a.name.toLowerCase().includes(q) ||
-          a.developerName.toLowerCase().includes(q) ||
-          normalizeCategorySlug(a.categorySlug).includes(q),
-      )
-      .slice(0, 5);
-  }, [draft, query, visibleApps]);
+    const q = draft.trim();
+    if (!suggestionsOpen || q.length < 1) return [];
+    return getSearchSuggestions(visibleApps, q, settings.searchConfig, 6);
+  }, [draft, suggestionsOpen, visibleApps, settings.searchConfig]);
 
   const isBrowsingOverview =
     !query &&
@@ -160,11 +231,11 @@ export function SearchPage() {
             id="global-search-input"
             type="search"
             value={draft}
-            onChange={(e) => {
-              setDraft(e.target.value);
-              updateParam('q', e.target.value.trim() || null);
-            }}
-            placeholder="Search apps & games..."
+            autoComplete="off"
+            onFocus={() => setSuggestionsOpen(true)}
+            onBlur={() => window.setTimeout(() => setSuggestionsOpen(false), 160)}
+            onChange={(e) => handleDraftChange(e.target.value)}
+            placeholder="Search apps, games, keywords (English or বাংলা)..."
             className="glass-input w-full rounded-full pl-9 sm:pl-11 pr-9 sm:pr-11 py-2.5 sm:py-3.5 text-xs sm:text-[15px]"
           />
           {(draft || query) && (
@@ -173,6 +244,7 @@ export function SearchPage() {
               aria-label="Clear search"
               onClick={() => {
                 setDraft('');
+                setSuggestionsOpen(false);
                 updateParam('q', null);
               }}
               className="absolute right-3.5 top-1/2 -translate-y-1/2 text-[#A8A8B3] hover:text-[#F7F7FA] p-1"
@@ -182,17 +254,56 @@ export function SearchPage() {
           )}
 
           {suggestions.length > 0 && (
-            <div className="absolute left-0 right-0 mt-2 z-20 glass-panel rounded-2xl p-2 space-y-0.5">
-              {suggestions.map((app) => (
-                <Link
-                  key={app.id}
-                  to={`/apps/${app.slug}`}
-                  className="flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-xl hover:bg-white/[0.06] transition-colors text-sm"
-                >
-                  <span className="font-medium text-[#F7F7FA] truncate">{app.name}</span>
-                  <span className="text-xs text-[#A8A8B3] truncate shrink-0">{app.developerName}</span>
-                </Link>
-              ))}
+            <div
+              role="listbox"
+              aria-label="Search suggestions"
+              className="absolute left-0 right-0 mt-2 z-20 glass-panel rounded-2xl p-2 space-y-0.5"
+            >
+              {suggestions.map((s, idx) =>
+                s.type === 'app' && s.slug ? (
+                  <Link
+                    key={`${s.type}-${s.slug}-${idx}`}
+                    to={`/apps/${s.slug}`}
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => setSuggestionsOpen(false)}
+                    className="flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-xl hover:bg-white/[0.06] transition-colors text-sm"
+                  >
+                    <span className="font-medium text-[#F7F7FA] truncate inline-flex items-center gap-2">
+                      <Search className="w-3.5 h-3.5 text-[#74747F] shrink-0" />
+                      <span>{s.text}</span>
+                    </span>
+                    <span className="text-[11px] text-[#A8A8B3] shrink-0">App</span>
+                  </Link>
+                ) : s.type === 'category' && s.slug ? (
+                  <button
+                    key={`${s.type}-${s.slug}-${idx}`}
+                    type="button"
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => {
+                      setSuggestionsOpen(false);
+                      updateParam('category', s.slug || null);
+                    }}
+                    className="w-full flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-xl hover:bg-white/[0.06] transition-colors text-sm text-left"
+                  >
+                    <span className="font-medium text-[#F7F7FA] truncate">{s.text}</span>
+                    <span className="text-[11px] text-[#F4CF6A] shrink-0">Category</span>
+                  </button>
+                ) : (
+                  <button
+                    key={`${s.type}-${s.text}-${idx}`}
+                    type="button"
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => commitSearch(s.text)}
+                    className="w-full flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-xl hover:bg-white/[0.06] transition-colors text-sm text-left"
+                  >
+                    <span className="font-medium text-[#F4CF6A] truncate inline-flex items-center gap-2">
+                      <Sparkles className="w-3.5 h-3.5 shrink-0" />
+                      <span>Did you mean “{s.text}”?</span>
+                    </span>
+                    <span className="text-[11px] text-[#A8A8B3] shrink-0">Suggestion</span>
+                  </button>
+                ),
+              )}
             </div>
           )}
         </div>
@@ -233,7 +344,6 @@ export function SearchPage() {
             </section>
           )}
 
-          {/* Recommended apps right under the search bar */}
           <RecommendedAppsShelf
             title="Recommended for You"
             maxItems={6}
@@ -241,7 +351,6 @@ export function SearchPage() {
             includeSponsoredSuggested
           />
 
-          {/* Popular Searches — wide obsidian liquid-glass trend rows matching Panel 4 */}
           <section className="space-y-2.5 sm:space-y-3.5">
             <h2 className="font-display text-[15px] sm:text-lg font-semibold text-[#F7F7FA] inline-flex items-center gap-1.5 sm:gap-2">
               <Flame className="w-4 h-4 sm:w-5 sm:h-5 text-[#F4CF6A] fill-[#F4CF6A]/25" aria-hidden="true" />
@@ -349,7 +458,7 @@ export function SearchPage() {
                 <SlidersHorizontal className="w-3.5 h-3.5 text-[#74747F]" aria-hidden="true" />
                 <select
                   aria-label="Sort results"
-                  value={sortBy}
+                  value={sortRaw || (query.trim() ? 'popular' : sortBy)}
                   onChange={(e) => updateParam('sort', e.target.value)}
                   className="glass-input rounded-lg px-3 py-1.5 text-xs"
                 >
@@ -372,8 +481,25 @@ export function SearchPage() {
             </div>
           </div>
 
+          {/* Typo Correction Banner */}
+          {intelligent.didYouMean && query.trim() && (
+            <div className="glass-subtle rounded-2xl px-4 py-3 flex flex-wrap items-center justify-between gap-2 text-xs sm:text-sm">
+              <p className="text-[#A8A8B3]">
+                Did you mean{' '}
+                <button
+                  type="button"
+                  onClick={() => commitSearch(intelligent.didYouMean!)}
+                  className="font-semibold text-[#F4CF6A] hover:underline"
+                >
+                  “{intelligent.didYouMean}”
+                </button>
+                ?
+              </p>
+            </div>
+          )}
+
           <p className="text-xs text-[#A8A8B3] tabular-nums">
-            Showing {results.length} {results.length === 1 ? 'result' : 'results'}
+            Showing {directResults.length} {directResults.length === 1 ? 'result' : 'results'}
             {activeCategoryName ? ` in ${activeCategoryName}` : ''}
             {query ? ` for “${query}”` : ''}
           </p>
@@ -386,20 +512,89 @@ export function SearchPage() {
             variant="search_row"
           />
 
-          {results.length > 0 ? (
+          {/* Best Match Spotlight */}
+          {bestMatchApp && (
+            <section className="space-y-2.5">
+              <h2 className="text-xs font-semibold uppercase tracking-[0.14em] text-[#F4CF6A]">
+                Best Match
+              </h2>
+              <Link
+                to={`/apps/${bestMatchApp.slug}`}
+                className="gold-rimmed-panel rounded-2xl p-4 sm:p-5 flex items-center gap-4 hover:brightness-110 transition-all"
+              >
+                <AppIconTile
+                  glyph={bestMatchApp.iconGlyph}
+                  iconUrl={bestMatchApp.iconUrl}
+                  name={bestMatchApp.name}
+                  size="lg"
+                  goldAccent
+                />
+                <div className="min-w-0 flex-1 space-y-1">
+                  <p className="text-base sm:text-lg font-bold text-[#F7F7FA] truncate">
+                    {bestMatchApp.name}
+                  </p>
+                  <p className="text-xs text-[#A8A8B3] line-clamp-2">
+                    {bestMatchApp.shortDescription}
+                  </p>
+                  <p className="text-[11px] text-[#F4CF6A]">
+                    {bestMatchApp.developerName} · {getCategoryMeta(bestMatchApp.categorySlug).name}
+                  </p>
+                </div>
+                <span className="gold-button hidden sm:inline-flex px-4 py-2 rounded-full text-xs font-semibold shrink-0">
+                  View App
+                </span>
+              </Link>
+            </section>
+          )}
+
+          {/* Direct / Relevant Results */}
+          {directResults.length > 0 ? (
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
-              {results.map((app) => (
-                <AppCard key={app.id} app={app} showImage={Boolean(app.heroImage)} />
-              ))}
+              {directResults
+                .filter((app) => !bestMatchApp || app.id !== bestMatchApp.id || directResults.length === 1)
+                .map((app) => (
+                  <AppCard key={app.id} app={app} showImage={Boolean(app.heroImage)} />
+                ))}
             </div>
-          ) : (
-            <div className="glass-panel rounded-2xl p-12 text-center space-y-4">
-              <h2 className="font-display text-lg font-semibold text-[#F7F7FA]">No matching listings found</h2>
-              <p className="text-sm text-[#A8A8B3] max-w-md mx-auto">
-                {visibleApps.length === 0
-                  ? 'No apps are published yet. New verified releases will appear here soon.'
-                  : 'Try another keyword or clear your active category filters.'}
-              </p>
+          ) : similarApps.length === 0 ? (
+            <div className="glass-panel rounded-2xl p-8 sm:p-12 text-center space-y-5">
+              <div className="space-y-2">
+                <h2 className="font-display text-lg font-semibold text-[#F7F7FA]">
+                  No matching listings found
+                </h2>
+                <p className="text-sm text-[#A8A8B3] max-w-md mx-auto">
+                  {visibleApps.length === 0
+                    ? 'No apps are published yet. New verified releases will appear here soon.'
+                    : 'Try another keyword, check spelling, or explore popular apps below.'}
+                </p>
+              </div>
+              {popularApps.length > 0 && (
+                <div className="text-left space-y-2.5 pt-2 max-w-lg mx-auto">
+                  <p className="text-xs font-semibold uppercase tracking-[0.12em] text-[#F4CF6A] text-center">
+                    Recommended Apps
+                  </p>
+                  <div className="space-y-2">
+                    {popularApps.slice(0, 3).map((app) => (
+                      <Link
+                        key={app.id}
+                        to={`/apps/${app.slug}`}
+                        className="glass-subtle glass-panel-hover rounded-xl px-3.5 py-2.5 flex items-center gap-3"
+                      >
+                        <AppIconTile
+                          glyph={app.iconGlyph}
+                          iconUrl={app.iconUrl}
+                          name={app.name}
+                          size="sm"
+                        />
+                        <div className="min-w-0 flex-1">
+                          <p className="text-sm font-medium text-[#F7F7FA] truncate">{app.name}</p>
+                          <p className="text-[11px] text-[#A8A8B3] truncate">{app.developerName}</p>
+                        </div>
+                      </Link>
+                    ))}
+                  </div>
+                </div>
+              )}
               <button
                 type="button"
                 onClick={() => {
@@ -411,7 +606,27 @@ export function SearchPage() {
                 Back to Search
               </button>
             </div>
+          ) : null}
+
+          {/* Clearly Labeled Similar Apps Section (never claims identity with another brand) */}
+          {similarApps.length > 0 && (
+            <section className="space-y-3 pt-2">
+              <div className="space-y-0.5">
+                <h2 className="font-display text-base sm:text-lg font-semibold text-[#F7F7FA]">
+                  Similar Apps
+                </h2>
+                <p className="text-xs text-[#A8A8B3]">
+                  Related apps in this category available on MARUF APP STORE.
+                </p>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
+                {similarApps.map((app) => (
+                  <AppCard key={app.id} app={app} showImage={Boolean(app.heroImage)} />
+                ))}
+              </div>
+            </section>
           )}
+
           {hasMoreApps && (
             <div className="flex justify-center pt-2">
               <button

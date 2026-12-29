@@ -41,6 +41,7 @@ import {
   Building2,
   UserCheck,
   X,
+  Archive,
 } from 'lucide-react';
 import { CATEGORIES } from '../../config/brand';
 import { useAuth } from '../../contexts/AuthContext';
@@ -70,6 +71,7 @@ import { AdminPaymentMethodsPanel } from '../../components/admin/AdminPaymentMet
 import { AdminFirebaseMonitorPanel } from '../../components/admin/AdminFirebaseMonitorPanel';
 import { AdminSecurityPanel } from '../../components/admin/AdminSecurityPanel';
 import { AdminPremiumManagerPanel } from '../../components/admin/AdminPremiumManagerPanel';
+import { AdminSearchManagerPanel } from '../../components/admin/AdminSearchManagerPanel';
 
 export function AdminDashboardPage() {
   const { user, authReady, signOut } = useAuth();
@@ -101,7 +103,10 @@ export function AdminDashboardPage() {
     setFeaturedRank,
     toggleTrendingApp,
     toggleVisibilityApp,
+    archiveAppListing,
+    restoreAppListing,
     deleteAppListing,
+    updateAppSearchMetadataAdmin,
     reviewDeveloperApplication,
     setDeveloperStatus,
     suspendDeveloperAdmin,
@@ -139,6 +144,8 @@ export function AdminDashboardPage() {
   const [inspectedDevUid, setInspectedDevUid] = useState<string | null>(null);
   const [devReasonDraft, setDevReasonDraft] = useState('');
   const [appStatusFilter, setAppStatusFilter] = useState<'all' | AppListing['status']>('all');
+  const [confirmDeleteApp, setConfirmDeleteApp] = useState<AppListing | null>(null);
+  const [deletingApp, setDeletingApp] = useState(false);
   const [categoryGroupFilter, setCategoryGroupFilter] = useState<'all' | 'game' | 'app'>('all');
   const [reportFilter, setReportFilter] = useState<'all' | 'open' | 'investigating' | 'resolved' | 'dismissed'>('all');
   const [rejectDrafts, setRejectDrafts] = useState<Record<string, string>>({});
@@ -285,6 +292,10 @@ export function AdminDashboardPage() {
     () => apps.filter((a) => a.status === 'draft').length,
     [apps],
   );
+  const archivedAppsCount = useMemo(
+    () => apps.filter((a) => a.status === 'archived' || a.softDeleted).length,
+    [apps],
+  );
   const totalClicks = useMemo(
     () => apps.reduce((sum, a) => sum + (a.clickCount || 0), 0),
     [apps],
@@ -344,7 +355,12 @@ export function AdminDashboardPage() {
   });
 
   const filteredApps = apps.filter((a) => {
-    const statusMatch = appStatusFilter === 'all' || a.status === appStatusFilter;
+    const statusMatch =
+      appStatusFilter === 'all'
+        ? a.status !== 'archived' && !a.softDeleted
+        : appStatusFilter === 'archived'
+          ? a.status === 'archived' || Boolean(a.softDeleted)
+          : a.status === appStatusFilter;
     const textMatch =
       !q ||
       a.name.toLowerCase().includes(q) ||
@@ -382,7 +398,7 @@ export function AdminDashboardPage() {
 
   const alertBadgeCount = queueApps.length + pendingDevs.length + openReports.length;
 
-  const handleSaveSettings = () => {
+  const handleSaveSettings = async () => {
     const trimmedWebsite = officialWebsiteInput.trim();
     if (trimmedWebsite && !/^https:\/\/[^\s]+$/i.test(trimmedWebsite)) {
       notify('Official Website must start with https:// or be left empty.', 'error');
@@ -397,20 +413,24 @@ export function AdminDashboardPage() {
       .split(',')
       .map((d) => d.trim().toLowerCase())
       .filter(Boolean);
-    updateSettings({
+    const res = await updateSettings({
       ...settings,
       blockedDomains: domains,
       announcementBanner: bannerInput.trim(),
       heroTitle: heroTitleInput.trim(),
       heroSubtitle: heroSubtitleInput.trim(),
       aboutIntro: aboutIntroInput.trim().slice(0, 600),
-      aboutMission: aboutMissionInput.trim().slice(0, 800),
+      aboutMission: aboutMissionInput.trim().slice(0, 600),
       supportEmail: trimmedEmail.slice(0, 120),
       officialWebsite: trimmedWebsite.slice(0, 200),
       defaultSort: defaultSortInput,
       enablePersonalizedRecommendations: enableRecsInput,
       defaultReleaseNotifications: defaultReleaseNotifsInput,
     });
+    if (!res.ok) {
+      notify(res.error || 'Could not save platform settings.', 'error');
+      return;
+    }
     notify('Platform settings saved to Firestore.', 'success');
   };
 
@@ -792,9 +812,13 @@ export function AdminDashboardPage() {
                           <div className="flex items-center gap-2 shrink-0">
                             <button
                               type="button"
-                              onClick={() => {
-                                approveAppOrUpdate(app.id);
-                                notify(`Approved and published ${app.name}.`, 'success');
+                              onClick={async () => {
+                                const res = await approveAppOrUpdate(app.id);
+                                if (res.ok) {
+                                  notify(`Approved and published ${app.name}.`, 'success');
+                                } else {
+                                  notify(res.error || 'Failed to approve app.', 'error');
+                                }
                               }}
                               className="gold-outline-button px-3 py-1.5 rounded-full text-[11px] font-semibold inline-flex items-center gap-1"
                             >
@@ -803,9 +827,16 @@ export function AdminDashboardPage() {
                             </button>
                             <button
                               type="button"
-                              onClick={() => {
-                                rejectAppOrUpdate(app.id, 'Rejected by admin during review.');
-                                notify(`Rejected ${app.name}.`, 'info');
+                              onClick={async () => {
+                                const res = await rejectAppOrUpdate(
+                                  app.id,
+                                  'Rejected by admin during review.',
+                                );
+                                if (res.ok) {
+                                  notify(`Rejected ${app.name}.`, 'info');
+                                } else {
+                                  notify(res.error || 'Failed to reject app.', 'error');
+                                }
                               }}
                               className="px-3 py-1.5 rounded-full border border-rose-400/35 text-[11px] font-semibold text-rose-300 hover:bg-rose-500/10 inline-flex items-center gap-1"
                             >
@@ -1570,6 +1601,7 @@ export function AdminDashboardPage() {
                     { id: 'draft', label: `Drafts (${draftAppsCount})` },
                     { id: 'suspended', label: 'Suspended' },
                     { id: 'rejected', label: 'Rejected' },
+                    { id: 'archived', label: `Archived / Recovery (${archivedAppsCount})` },
                   ] as const
                 ).map((f) => (
                   <button
@@ -1704,9 +1736,13 @@ export function AdminDashboardPage() {
                           <div className="flex flex-col lg:flex-row items-stretch lg:items-center gap-2.5">
                             <button
                               type="button"
-                              onClick={() => {
-                                approveAppOrUpdate(app.id);
-                                notify(`Approved and published ${app.name}.`, 'success');
+                              onClick={async () => {
+                                const res = await approveAppOrUpdate(app.id);
+                                if (res.ok) {
+                                  notify(`Approved and published ${app.name}.`, 'success');
+                                } else {
+                                  notify(res.error || 'Failed to approve app.', 'error');
+                                }
                               }}
                               className="gold-button px-4 py-2 rounded-xl text-xs font-semibold inline-flex items-center justify-center gap-1.5"
                             >
@@ -1726,14 +1762,18 @@ export function AdminDashboardPage() {
 
                             <button
                               type="button"
-                              onClick={() => {
+                              onClick={async () => {
                                 const note = (rejectDrafts[app.id] || '').trim();
                                 if (note.length < 3) {
                                   notify('Please enter what changes are required before requesting changes.', 'error');
                                   return;
                                 }
-                                requestAppChangesAdmin(app.id, note);
-                                notify(`Requested changes for ${app.name}.`, 'info');
+                                const res = await requestAppChangesAdmin(app.id, note);
+                                if (res.ok) {
+                                  notify(`Requested changes for ${app.name}.`, 'info');
+                                } else {
+                                  notify(res.error || 'Failed to request changes.', 'error');
+                                }
                               }}
                               className="px-4 py-2 rounded-xl border border-amber-400/35 text-xs font-semibold text-amber-300 hover:bg-amber-500/10"
                             >
@@ -1742,14 +1782,18 @@ export function AdminDashboardPage() {
 
                             <button
                               type="button"
-                              onClick={() => {
+                              onClick={async () => {
                                 const reason = (rejectDrafts[app.id] || '').trim();
                                 if (reason.length < 3) {
                                   notify('Please provide a clear rejection reason.', 'error');
                                   return;
                                 }
-                                rejectAppOrUpdate(app.id, reason);
-                                notify(`Rejected ${app.name} (developer account remains active).`, 'info');
+                                const res = await rejectAppOrUpdate(app.id, reason);
+                                if (res.ok) {
+                                  notify(`Rejected ${app.name} (developer account remains active).`, 'info');
+                                } else {
+                                  notify(res.error || 'Failed to reject app.', 'error');
+                                }
                               }}
                               className="px-4 py-2 rounded-xl border border-rose-400/35 text-xs font-semibold text-rose-300 hover:bg-rose-500/10"
                             >
@@ -1896,9 +1940,17 @@ export function AdminDashboardPage() {
                                 </button>
                                 <button
                                   type="button"
-                                  onClick={() => {
-                                    setAppStatus(app.id, 'suspended', 'Suspended by admin');
-                                    notify(`Suspended ${app.name}.`, 'info');
+                                  onClick={async () => {
+                                    const res = await setAppStatus(
+                                      app.id,
+                                      'suspended',
+                                      'Suspended by admin',
+                                    );
+                                    if (res.ok) {
+                                      notify(`Suspended ${app.name}.`, 'info');
+                                    } else {
+                                      notify(res.error || 'Failed to suspend app.', 'error');
+                                    }
                                   }}
                                   className="text-amber-300 hover:underline inline-flex items-center gap-1"
                                 >
@@ -1908,32 +1960,78 @@ export function AdminDashboardPage() {
                               </>
                             )}
 
-                            {app.status !== 'published' && app.status !== 'draft' && (
+                            {app.status === 'archived' || app.softDeleted ? (
                               <button
                                 type="button"
-                                onClick={() => {
-                                  approveAppOrUpdate(app.id);
-                                  notify(
-                                    app.status === 'suspended'
-                                      ? `Restored & published ${app.name}.`
-                                      : `Published ${app.name}.`,
-                                    'success',
-                                  );
+                                onClick={async () => {
+                                  const res = await restoreAppListing(app.id);
+                                  if (res.ok) {
+                                    notify(`Restored ${app.name} from archive.`, 'success');
+                                  } else {
+                                    notify(res.error || 'Failed to restore app.', 'error');
+                                  }
                                 }}
                                 className="text-[#F4CF6A] hover:underline inline-flex items-center gap-1"
                               >
                                 <RotateCcw className="w-3.5 h-3.5" />
-                                <span>{app.status === 'suspended' ? 'Restore' : 'Publish'}</span>
+                                <span>Restore</span>
+                              </button>
+                            ) : (
+                              app.status !== 'published' &&
+                              app.status !== 'draft' && (
+                                <button
+                                  type="button"
+                                  onClick={async () => {
+                                    const res = await approveAppOrUpdate(app.id);
+                                    if (res.ok) {
+                                      notify(
+                                        app.status === 'suspended'
+                                          ? `Restored & published ${app.name}.`
+                                          : `Published ${app.name}.`,
+                                        'success',
+                                      );
+                                    } else {
+                                      notify(res.error || 'Failed to update app.', 'error');
+                                    }
+                                  }}
+                                  className="text-[#F4CF6A] hover:underline inline-flex items-center gap-1"
+                                >
+                                  <RotateCcw className="w-3.5 h-3.5" />
+                                  <span>{app.status === 'suspended' ? 'Restore' : 'Publish'}</span>
+                                </button>
+                              )
+                            )}
+
+                            {!(app.status === 'archived' || app.softDeleted) && (
+                              <button
+                                type="button"
+                                aria-label={`Archive ${app.name}`}
+                                title="Archive (recoverable)"
+                                onClick={async () => {
+                                  const res = await archiveAppListing(
+                                    app.id,
+                                    'Archived by admin for safe recovery',
+                                  );
+                                  if (res.ok) {
+                                    notify(
+                                      `Archived ${app.name}. You can restore it from Archived / Recovery.`,
+                                      'info',
+                                    );
+                                  } else {
+                                    notify(res.error || 'Failed to archive app.', 'error');
+                                  }
+                                }}
+                                className="text-[#A8A8B3] hover:text-amber-300"
+                              >
+                                <Archive className="w-4 h-4" />
                               </button>
                             )}
 
                             <button
                               type="button"
-                              aria-label={`Delete ${app.name}`}
-                              onClick={() => {
-                                deleteAppListing(app.id);
-                                notify(`Deleted ${app.name}.`, 'info');
-                              }}
+                              aria-label={`Permanently delete ${app.name}`}
+                              title="Permanently delete (requires confirmation)"
+                              onClick={() => setConfirmDeleteApp(app)}
                               className="text-[#74747F] hover:text-rose-400"
                             >
                               <Trash2 className="w-4 h-4" />
@@ -2339,12 +2437,16 @@ export function AdminDashboardPage() {
                           <div className="flex flex-wrap items-center gap-2">
                             <button
                               type="button"
-                              onClick={() => {
-                                setAppStatus(
+                              onClick={async () => {
+                                const res = await setAppStatus(
                                   report.appId,
                                   'suspended',
                                   `Suspended from report ${report.id}`,
                                 );
+                                if (!res.ok) {
+                                  notify(res.error || 'Failed to suspend app.', 'error');
+                                  return;
+                                }
                                 resolveReport(
                                   report.id,
                                   'resolved',
@@ -2795,6 +2897,16 @@ export function AdminDashboardPage() {
             <AdminPremiumManagerPanel />
           )}
 
+          {/* ==================== SEARCH MANAGEMENT ==================== */}
+          {section === 'search-management' && (
+            <AdminSearchManagerPanel
+              apps={apps}
+              settings={settings}
+              onUpdateSettings={updateSettings}
+              onUpdateAppSearchMeta={updateAppSearchMetadataAdmin}
+            />
+          )}
+
           {/* ==================== 12. MAINTENANCE MODE ==================== */}
           {section === 'maintenance' && (
             <section className="space-y-6">
@@ -2820,9 +2932,13 @@ export function AdminDashboardPage() {
                       type="button"
                       role="switch"
                       aria-checked={Boolean(settings.maintenanceMode)}
-                      onClick={() => {
+                      onClick={async () => {
                         const nextVal = !settings.maintenanceMode;
-                        updateSettings({ ...settings, maintenanceMode: nextVal });
+                        const res = await updateSettings({ ...settings, maintenanceMode: nextVal });
+                        if (!res.ok) {
+                          notify(res.error || 'Could not update Maintenance Mode.', 'error');
+                          return;
+                        }
                         notify(
                           nextVal ? 'Maintenance Mode enabled.' : 'Maintenance Mode disabled.',
                           'info',
@@ -2851,9 +2967,13 @@ export function AdminDashboardPage() {
                       type="button"
                       role="switch"
                       aria-checked={settings.submissionsOpen}
-                      onClick={() => {
+                      onClick={async () => {
                         const nextOpen = !settings.submissionsOpen;
-                        updateSettings({ ...settings, submissionsOpen: nextOpen });
+                        const res = await updateSettings({ ...settings, submissionsOpen: nextOpen });
+                        if (!res.ok) {
+                          notify(res.error || 'Could not update submission status.', 'error');
+                          return;
+                        }
                         notify(
                           nextOpen ? 'Developer submissions opened.' : 'Developer submissions paused.',
                           'info',
@@ -2928,6 +3048,87 @@ export function AdminDashboardPage() {
         onCreate={(input) => submitNewApp(input)}
         onUpdate={(appId, input) => updateAppAdmin(appId, input)}
       />
+
+      {/* Confirmed Permanent Delete Modal */}
+      {confirmDeleteApp && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="confirm-delete-app-title"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-4"
+        >
+          <div className="glass-panel rounded-3xl max-w-md w-full p-6 space-y-4 border border-rose-400/30">
+            <div className="space-y-1.5">
+              <h2
+                id="confirm-delete-app-title"
+                className="text-lg font-semibold text-[#F7F7FA]"
+              >
+                Permanently Delete App?
+              </h2>
+              <p className="text-xs text-[#A8A8B3] leading-relaxed">
+                This will permanently remove{' '}
+                <strong className="text-[#F7F7FA]">{confirmDeleteApp.name}</strong> (
+                <span className="font-mono text-[#F4CF6A]">{confirmDeleteApp.id}</span>) from
+                Firestore. This action cannot be undone. Consider archiving instead if you may
+                want to restore it later.
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center justify-end gap-2.5 pt-2">
+              <button
+                type="button"
+                disabled={deletingApp}
+                onClick={() => setConfirmDeleteApp(null)}
+                className="glass-subtle px-4 py-2 rounded-xl text-xs font-medium text-[#A8A8B3] hover:text-[#F7F7FA]"
+              >
+                Cancel
+              </button>
+              {!(confirmDeleteApp.status === 'archived' || confirmDeleteApp.softDeleted) && (
+                <button
+                  type="button"
+                  disabled={deletingApp}
+                  onClick={async () => {
+                    const target = confirmDeleteApp;
+                    setDeletingApp(true);
+                    const res = await archiveAppListing(
+                      target.id,
+                      'Archived instead of permanent deletion',
+                    );
+                    setDeletingApp(false);
+                    setConfirmDeleteApp(null);
+                    if (res.ok) {
+                      notify(`Archived ${target.name} safely.`, 'info');
+                    } else {
+                      notify(res.error || 'Failed to archive app.', 'error');
+                    }
+                  }}
+                  className="px-4 py-2 rounded-xl border border-amber-400/40 text-xs font-semibold text-amber-300 hover:bg-amber-500/10"
+                >
+                  Archive Instead
+                </button>
+              )}
+              <button
+                type="button"
+                disabled={deletingApp}
+                onClick={async () => {
+                  const target = confirmDeleteApp;
+                  setDeletingApp(true);
+                  const res = await deleteAppListing(target.id);
+                  setDeletingApp(false);
+                  setConfirmDeleteApp(null);
+                  if (res.ok) {
+                    notify(`Permanently deleted ${target.name}.`, 'info');
+                  } else {
+                    notify(res.error || 'Failed to delete app.', 'error');
+                  }
+                }}
+                className="px-4 py-2 rounded-xl bg-rose-500/20 border border-rose-400/50 text-xs font-semibold text-rose-200 hover:bg-rose-500/30 disabled:opacity-50"
+              >
+                {deletingApp ? 'Deleting...' : 'Delete Permanently'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

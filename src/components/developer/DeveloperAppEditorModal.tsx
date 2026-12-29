@@ -1,9 +1,8 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { AlertTriangle, ImagePlus, Save, Send, Trash2, X } from 'lucide-react';
 import { CATEGORIES } from '../../config/brand';
-import { ALLOWED_SOURCE_TYPES } from '../../config/security';
 import type { SubmitAppInput } from '../../contexts/StoreContext';
-import type { AppListing, ExternalSourceType } from '../../types/app';
+import type { AppListing } from '../../types/app';
 import { AppIconTile, ICON_GLYPH_OPTIONS } from '../apps/AppIconTile';
 import { SmartMediaImage, type DetectedOrientation } from '../apps/SmartMediaImage';
 
@@ -13,7 +12,7 @@ interface DeveloperAppEditorModalProps {
   onSave: (
     appId: string,
     input: SubmitAppInput & { submitForReview: boolean },
-  ) => { ok: boolean; error?: string };
+  ) => Promise<{ ok: boolean; error?: string }>;
   onSuccess: (message: string) => void;
 }
 
@@ -44,12 +43,10 @@ export function DeveloperAppEditorModal({
   const [changelog, setChangelog] = useState('');
   const [externalUrl, setExternalUrl] = useState('');
   const [privacyPolicyUrl, setPrivacyPolicyUrl] = useState('');
-  const [sourceLabel, setSourceLabel] = useState('');
-  const [sourceType, setSourceType] = useState<ExternalSourceType>('official_site');
-  const [authorizationNote, setAuthorizationNote] = useState('');
   const [sha256, setSha256] = useState('');
   const [tagsInput, setTagsInput] = useState('');
   const [permissionsInput, setPermissionsInput] = useState('');
+  const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -75,12 +72,10 @@ export function DeveloperAppEditorModal({
     setChangelog(app.currentVersion.changelog);
     setExternalUrl(app.externalDownload.url);
     setPrivacyPolicyUrl(app.privacyPolicyUrl || '');
-    setSourceLabel(app.externalDownload.sourceLabel);
-    setSourceType(app.externalDownload.sourceType);
-    setAuthorizationNote(app.externalDownload.authorizationNote);
     setSha256(app.currentVersion.sha256 || '');
     setTagsInput(app.tags.join(', '));
     setPermissionsInput(app.permissionsSummary.join(', '));
+    setSaving(false);
     setError(null);
   }, [app]);
 
@@ -88,48 +83,52 @@ export function DeveloperAppEditorModal({
 
   const feedbackText = app.rejectionReason || app.adminNote;
 
-  const handleAction = (submitForReview: boolean, e?: FormEvent) => {
+  const handleAction = async (submitForReview: boolean, e?: FormEvent) => {
     e?.preventDefault();
-    const res = onSave(app.id, {
-      name,
-      packageName,
-      appType,
-      categorySlug,
-      iconGlyph,
-      iconUrl: iconUrl.trim() || undefined,
-      heroImage: heroImage.trim() || undefined,
-      screenshots: screenshotsList,
-      ageRating: ageRating.trim() || undefined,
-      sizeVerified,
-      shortDescription,
-      fullDescription,
-      versionName,
-      versionCode: Number(versionCode) || 1,
-      fileSizeLabel: fileSizeLabel || 'Varies',
-      minAndroid,
-      changelog,
-      externalUrl,
-      privacyPolicyUrl: privacyPolicyUrl.trim() || undefined,
-      sourceLabel,
-      sourceType,
-      authorizationNote,
-      sha256,
-      tags: tagsInput.split(',').map((t) => t.trim()).filter(Boolean),
-      permissionsSummary: permissionsInput.split(',').map((p) => p.trim()).filter(Boolean),
-      submitForReview,
-    });
+    if (saving) return;
+    setSaving(true);
+    setError(null);
+    try {
+      const res = await onSave(app.id, {
+        name,
+        packageName,
+        appType,
+        categorySlug,
+        iconGlyph,
+        iconUrl: iconUrl.trim() || undefined,
+        heroImage: heroImage.trim() || undefined,
+        screenshots: screenshotsList,
+        ageRating: ageRating.trim() || undefined,
+        sizeVerified,
+        shortDescription,
+        fullDescription,
+        versionName,
+        versionCode: Number(versionCode) || 1,
+        fileSizeLabel: fileSizeLabel || 'Varies',
+        minAndroid,
+        changelog,
+        externalUrl,
+        privacyPolicyUrl: privacyPolicyUrl.trim() || undefined,
+        sha256,
+        tags: tagsInput.split(',').map((t) => t.trim()).filter(Boolean),
+        permissionsSummary: permissionsInput.split(',').map((p) => p.trim()).filter(Boolean),
+        submitForReview,
+      });
 
-    if (!res.ok) {
-      setError(res.error || 'Could not save listing changes.');
-      return;
+      if (!res.ok) {
+        setError(res.error || 'Could not save listing changes.');
+        return;
+      }
+
+      onSuccess(
+        submitForReview
+          ? `${name.trim()} submitted for admin review.`
+          : `Draft saved for ${name.trim()}.`,
+      );
+      onClose();
+    } finally {
+      setSaving(false);
     }
-
-    onSuccess(
-      submitForReview
-        ? `${name.trim()} submitted for admin review.`
-        : `Draft saved for ${name.trim()}.`,
-    );
-    onClose();
   };
 
   return (
@@ -358,39 +357,18 @@ export function DeveloperAppEditorModal({
           </div>
 
           <div className="sm:col-span-2 space-y-1">
-            <label className="block text-xs font-medium text-[#A8A8B3]">External APK Download URL (HTTPS) *</label>
+            <label className="block text-xs font-medium text-[#A8A8B3]">Download URL *</label>
             <input
               type="url"
               required
               value={externalUrl}
               onChange={(e) => setExternalUrl(e.target.value)}
+              placeholder="https://example.com/app.apk or supported HTTPS link"
               className="glass-input w-full rounded-xl px-3.5 py-2 text-xs font-mono"
             />
-          </div>
-
-          <div className="space-y-1">
-            <label className="block text-xs font-medium text-[#A8A8B3]">Source Type</label>
-            <select
-              value={sourceType}
-              onChange={(e) => setSourceType(e.target.value as ExternalSourceType)}
-              className="glass-input w-full rounded-xl px-3.5 py-2 text-xs"
-            >
-              {ALLOWED_SOURCE_TYPES.map((s) => (
-                <option key={s.value} value={s.value} className="bg-[#121216]">
-                  {s.label}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          <div className="space-y-1">
-            <label className="block text-xs font-medium text-[#A8A8B3]">Source Display Label</label>
-            <input
-              type="text"
-              value={sourceLabel}
-              onChange={(e) => setSourceLabel(e.target.value)}
-              className="glass-input w-full rounded-xl px-3.5 py-2 text-xs"
-            />
+            <p className="text-[11px] text-[#74747F]">
+              Supports direct HTTPS APK links, GitHub Releases, MediaFire, Telegram, Google Drive, Dropbox, and MEGA.
+            </p>
           </div>
 
           <div className="sm:col-span-2 space-y-1">
@@ -401,17 +379,6 @@ export function DeveloperAppEditorModal({
               onChange={(e) => setPrivacyPolicyUrl(e.target.value)}
               placeholder="https://yourstudio.example/privacy"
               className="glass-input w-full rounded-xl px-3.5 py-2 text-xs font-mono"
-            />
-          </div>
-
-          <div className="sm:col-span-2 space-y-1">
-            <label className="block text-xs font-medium text-[#A8A8B3]">Distribution Authorization Statement *</label>
-            <input
-              type="text"
-              required
-              value={authorizationNote}
-              onChange={(e) => setAuthorizationNote(e.target.value)}
-              className="glass-input w-full rounded-xl px-3.5 py-2 text-xs"
             />
           </div>
 
@@ -523,21 +490,25 @@ export function DeveloperAppEditorModal({
             </button>
             <button
               type="button"
-              onClick={() => handleAction(false)}
-              className="px-4 py-2 rounded-xl border border-white/15 text-xs font-semibold text-[#F7F7FA] hover:border-white/35 inline-flex items-center gap-1.5"
+              disabled={saving}
+              onClick={() => void handleAction(false)}
+              className="px-4 py-2 rounded-xl border border-white/15 text-xs font-semibold text-[#F7F7FA] hover:border-white/35 disabled:opacity-50 inline-flex items-center gap-1.5"
             >
               <Save className="w-3.5 h-3.5" />
-              <span>Save Draft</span>
+              <span>{saving ? 'Saving...' : 'Save Draft'}</span>
             </button>
             <button
               type="submit"
-              className="gold-button px-5 py-2.5 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5"
+              disabled={saving}
+              className="gold-button px-5 py-2.5 rounded-xl text-xs font-semibold disabled:opacity-50 inline-flex items-center gap-1.5"
             >
               <Send className="w-3.5 h-3.5" />
               <span>
-                {app.status === 'rejected' || app.status === 'changes_requested'
-                  ? 'Resubmit for Review'
-                  : 'Submit for Review'}
+                {saving
+                  ? 'Saving...'
+                  : app.status === 'rejected' || app.status === 'changes_requested'
+                    ? 'Resubmit for Review'
+                    : 'Submit for Review'}
               </span>
             </button>
           </div>

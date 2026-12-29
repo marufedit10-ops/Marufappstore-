@@ -121,6 +121,40 @@ export interface UserCustomCollection {
   updatedAt: string;
 }
 
+export interface SearchRankingWeights {
+  exactName: number;
+  prefixName: number;
+  partialName: number;
+  alternativeName: number;
+  keyword: number;
+  category: number;
+  typoFuzzy: number;
+  ratingBoost: number;
+  popularityBoost: number;
+}
+
+export interface SearchSynonymGroup {
+  id: string;
+  canonical: string;
+  terms: string[];
+}
+
+export interface SearchConfig {
+  synonyms: SearchSynonymGroup[];
+  categoryKeywords: Record<string, string[]>;
+  rankingWeights: SearchRankingWeights;
+  updatedAt?: string;
+}
+
+export interface SearchQueryStat {
+  id: string;
+  query: string;
+  normalizedQuery: string;
+  count: number;
+  zeroResultCount: number;
+  lastSearchedAt: string;
+}
+
 export interface PlatformSettings {
   blockedDomains: string[];
   allowedDownloadDomains?: string[];
@@ -141,4 +175,5 @@ export interface PlatformSettings {
   featureFlags?: Partial<FeatureFlags>;
   homepageSections?: HomepageSectionConfig[];
   appOfTheDay?: AppOfTheDayConfig;
+  searchConfig?: SearchConfig;
 }

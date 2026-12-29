@@ -22,6 +22,7 @@ import {
   Activity,
   ShieldCheck,
   Sparkles,
+  Search,
 } from 'lucide-react';
 import { MarufLogoMark } from '../brand/MarufLogoMark';
 
@@ -41,6 +42,7 @@ export type AdminSectionId =
   | 'security-monitor'
   | 'firebase-monitor'
   | 'premium-controls'
+  | 'search-management'
   | 'settings'
   | 'maintenance';
 
@@ -95,6 +97,7 @@ export function AdminSidebar({
     { id: 'security-monitor', label: 'Security Monitoring', icon: ShieldCheck },
     { id: 'firebase-monitor', label: 'Firebase Monitoring', icon: Activity, badge: badges.pendingDataRequests },
     { id: 'premium-controls', label: 'Premium Controls', icon: Sparkles },
+    { id: 'search-management', label: 'Search Management', icon: Search },
     { id: 'settings', label: 'Settings', icon: SlidersHorizontal },
     {
       id: 'maintenance',

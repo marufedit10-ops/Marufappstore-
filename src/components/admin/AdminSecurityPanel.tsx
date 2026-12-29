@@ -124,7 +124,7 @@ export function AdminSecurityPanel() {
     }
   };
 
-  const handleSaveAllowlist = () => {
+  const handleSaveAllowlist = async () => {
     const cleaned = Array.from(
       new Set(
         allowlistDraft
@@ -133,11 +133,15 @@ export function AdminSecurityPanel() {
           .filter(Boolean),
       ),
     );
-    updateSettings({
+    const res = await updateSettings({
       ...settings,
       allowedDownloadDomains: cleaned,
       enforceDownloadAllowlist: enforceAllowlist,
     });
+    if (!res.ok) {
+      notify(res.error || 'Could not save download domain policy.', 'error');
+      return;
+    }
     setAllowlistDraft(cleaned.join(', '));
     notify('External download domain policy updated and logged.', 'success');
   };

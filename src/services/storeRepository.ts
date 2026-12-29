@@ -17,10 +17,16 @@ import {
   type DocumentData,
 } from 'firebase/firestore';
 import {
+  firebaseAuth,
   firebaseDb,
   handleFirestoreError,
   OperationType,
 } from '../config/firebase';
+import {
+  findAppRuleViolation,
+  sanitizeAppForFirestore,
+  sanitizeSettingsForFirestore,
+} from '../utils/firestoreSanitizer';
 import {
   fetchWithPublicCache,
   invalidatePublicCache,
@@ -89,6 +95,36 @@ function stripUndefined<T extends Record<string, unknown>>(obj: T): T {
     }
   }
   return out as T;
+}
+
+function isPermissionDeniedError(error: unknown): boolean {
+  const msg = error instanceof Error ? error.message : String(error ?? '');
+  const lower = msg.toLowerCase();
+  return (
+    lower.includes('permission-denied') ||
+    lower.includes('permission_denied') ||
+    lower.includes('missing or insufficient permissions')
+  );
+}
+
+/**
+ * Retries a Firestore write at most once after forcing an Auth ID token refresh,
+ * preventing false permission denials from stale cached email_verified/claims tokens.
+ */
+async function withTokenRefreshRetry<T>(fn: () => Promise<T>): Promise<T> {
+  try {
+    return await fn();
+  } catch (error) {
+    if (isPermissionDeniedError(error) && firebaseAuth.currentUser) {
+      try {
+        await firebaseAuth.currentUser.getIdToken(true);
+      } catch {
+        throw error;
+      }
+      return await fn();
+    }
+    throw error;
+  }
 }
 
 export const firestoreRepo = {
@@ -191,10 +227,12 @@ export const firestoreRepo = {
     const path = 'apps';
     const started = performance.now();
     try {
-      const q = query(collection(firebaseDb, path), where('developerId', '==', uid), limit(50));
+      const q = query(collection(firebaseDb, path), where('developerId', '==', uid), limit(100));
       const snap = await getDocs(q);
       recordFirebaseRead(path, snap.size, performance.now() - started);
-      return snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<AppListing, 'id'>) }));
+      return snap.docs
+        .map((d) => ({ id: d.id, ...(d.data() as Omit<AppListing, 'id'>) }))
+        .sort((a, b) => (b.updatedAt || b.createdAt || '').localeCompare(a.updatedAt || a.createdAt || ''));
     } catch (error) {
       recordFirebaseError(path, 'list_dev', error);
       handleFirestoreError(error, OperationType.LIST, path);
@@ -205,10 +243,18 @@ export const firestoreRepo = {
     const path = 'apps';
     const started = performance.now();
     try {
-      const q = query(collection(firebaseDb, path), limit(150));
-      const snap = await getDocs(q);
+      let snap;
+      try {
+        const q = query(collection(firebaseDb, path), orderBy('updatedAt', 'desc'), limit(300));
+        snap = await getDocs(q);
+      } catch {
+        const fallbackQ = query(collection(firebaseDb, path), limit(300));
+        snap = await getDocs(fallbackQ);
+      }
       recordFirebaseRead(path, snap.size, performance.now() - started);
-      return snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<AppListing, 'id'>) }));
+      return snap.docs
+        .map((d) => ({ id: d.id, ...(d.data() as Omit<AppListing, 'id'>) }))
+        .sort((a, b) => (b.updatedAt || b.createdAt || '').localeCompare(a.updatedAt || a.createdAt || ''));
     } catch (error) {
       recordFirebaseError(path, 'list_admin', error);
       handleFirestoreError(error, OperationType.LIST, path);
@@ -266,6 +312,8 @@ export const firestoreRepo = {
             homepageSections: Array.isArray(data.homepageSections) ? data.homepageSections : undefined,
             appOfTheDay:
               data.appOfTheDay && typeof data.appOfTheDay === 'object' ? data.appOfTheDay : undefined,
+            searchConfig:
+              data.searchConfig && typeof data.searchConfig === 'object' ? data.searchConfig : undefined,
           };
         } catch (error) {
           recordFirebaseError(path, 'get', error);
@@ -508,13 +556,39 @@ export const firestoreRepo = {
   async saveApp(app: AppListing): Promise<void> {
     const path = `apps/${app.id}`;
     const started = performance.now();
+    const cleanApp = sanitizeAppForFirestore(app);
     try {
-      await setDoc(doc(firebaseDb, 'apps', app.id), stripUndefined({ ...app }));
+      await withTokenRefreshRetry(() =>
+        setDoc(doc(firebaseDb, 'apps', cleanApp.id), stripUndefined({ ...cleanApp })),
+      );
       recordFirebaseWrite('apps', performance.now() - started);
       invalidatePublicCache('published_apps');
     } catch (error) {
       recordFirebaseError('apps', 'write', error);
-      handleFirestoreError(error, OperationType.WRITE, path);
+      let diagnostic: string | undefined;
+      if (isPermissionDeniedError(error)) {
+        const parts: string[] = [];
+        const ruleIssue = findAppRuleViolation(cleanApp);
+        if (ruleIssue) {
+          parts.push(`ruleIssue=${ruleIssue}`);
+        }
+        parts.push(`status=${cleanApp.status}`);
+        const currentUser = firebaseAuth.currentUser;
+        if (currentUser) {
+          try {
+            const tokenRes = await currentUser.getIdTokenResult();
+            const tokenEmail =
+              typeof tokenRes.claims?.email === 'string' ? tokenRes.claims.email.toLowerCase() : '';
+            parts.push(`tokenVerified=${tokenRes.claims?.email_verified === true}`);
+            parts.push(`hasEmail=${Boolean(tokenEmail)}`);
+            parts.push(`isOwnerEmail=${tokenEmail === 'marufonrage8@gmail.com'}`);
+          } catch {
+            // ignore token inspection failure
+          }
+        }
+        diagnostic = parts.join(', ');
+      }
+      handleFirestoreError(error, OperationType.WRITE, path, diagnostic);
     }
   },
 
@@ -522,7 +596,9 @@ export const firestoreRepo = {
     const path = `apps/${appId}`;
     const started = performance.now();
     try {
-      await updateDoc(doc(firebaseDb, 'apps', appId), stripUndefined(fields));
+      await withTokenRefreshRetry(() =>
+        updateDoc(doc(firebaseDb, 'apps', appId), stripUndefined(fields)),
+      );
       recordFirebaseWrite('apps', performance.now() - started);
       invalidatePublicCache('published_apps');
     } catch (error) {
@@ -710,7 +786,10 @@ export const firestoreRepo = {
     const path = 'platformSettings/general';
     const started = performance.now();
     try {
-      await setDoc(doc(firebaseDb, 'platformSettings', 'general'), stripUndefined({ ...settings }));
+      const cleanSettings = sanitizeSettingsForFirestore(settings);
+      await withTokenRefreshRetry(() =>
+        setDoc(doc(firebaseDb, 'platformSettings', 'general'), stripUndefined({ ...cleanSettings })),
+      );
       recordFirebaseWrite('platformSettings', performance.now() - started);
       invalidatePublicCache('platform_settings');
     } catch (error) {

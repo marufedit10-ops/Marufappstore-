@@ -59,7 +59,14 @@ import {
   validateImageUrl,
   validatePackageName,
   validateSha256,
+  validateUniversalDownloadUrl,
 } from '../utils/urlValidator';
+import { computeSearchTokens } from '../utils/intelligentSearch';
+import {
+  formatFirestoreErrorMessage,
+  sanitizePendingChangesForFirestore,
+  sanitizeSettingsForFirestore,
+} from '../utils/firestoreSanitizer';
 import { sanitizeAuditMetadata } from '../utils/securityAudit';
 import {
   DEFAULT_FEATURE_FLAGS,
@@ -105,19 +112,21 @@ export interface SubmitAppInput {
   sha256?: string;
   externalUrl: string;
   privacyPolicyUrl?: string;
-  sourceLabel: string;
-  sourceType: ExternalSourceType;
-  authorizationNote: string;
+  sourceLabel?: string;
+  sourceType?: ExternalSourceType;
+  authorizationNote?: string;
   permissionsSummary: string[];
   screenshots: string[];
+  alternativeNames?: string[];
+  searchKeywords?: string[];
   saveAsDraft?: boolean;
 }
 
 export interface ProposeUpdateInput {
   appId: string;
   externalUrl: string;
-  sourceLabel: string;
-  sourceType: ExternalSourceType;
+  sourceLabel?: string;
+  sourceType?: ExternalSourceType;
   privacyPolicyUrl?: string;
   iconUrl?: string;
   heroImage?: string;
@@ -140,8 +149,8 @@ export interface UpdateAppAdminInput {
   screenshots: string[];
   externalUrl: string;
   privacyPolicyUrl?: string;
-  sourceLabel: string;
-  sourceType: ExternalSourceType;
+  sourceLabel?: string;
+  sourceType?: ExternalSourceType;
   versionName: string;
   versionCode: number;
   fileSizeLabel: string;
@@ -151,6 +160,8 @@ export interface UpdateAppAdminInput {
   sizeVerified?: boolean;
   featuredRank?: number | null;
   scheduledPublishAt?: string | null;
+  alternativeNames?: string[];
+  searchKeywords?: string[];
 }
 
 interface StoreContextValue {
@@ -216,22 +227,28 @@ interface StoreContextValue {
   }) => { ok: boolean; error?: string };
   registerDeveloperProfile: (input: DeveloperProfileInput) => Promise<{ ok: boolean; error?: string }>;
   updateDeveloperProfile: (input: DeveloperProfileInput) => Promise<{ ok: boolean; error?: string }>;
-  submitNewApp: (input: SubmitAppInput) => { ok: boolean; error?: string; app?: AppListing };
+  submitNewApp: (input: SubmitAppInput) => Promise<{ ok: boolean; error?: string; app?: AppListing }>;
   editOrResubmitAppDev: (
     appId: string,
     input: SubmitAppInput & { submitForReview: boolean },
-  ) => { ok: boolean; error?: string };
-  updateAppAdmin: (appId: string, input: UpdateAppAdminInput) => { ok: boolean; error?: string };
-  proposeAppUpdate: (input: ProposeUpdateInput) => { ok: boolean; error?: string };
-  approveAppOrUpdate: (appId: string) => void;
-  requestAppChangesAdmin: (appId: string, note: string) => void;
-  rejectAppOrUpdate: (appId: string, reason: string) => void;
-  setAppStatus: (appId: string, status: AppListing['status'], note?: string) => void;
+  ) => Promise<{ ok: boolean; error?: string }>;
+  updateAppAdmin: (appId: string, input: UpdateAppAdminInput) => Promise<{ ok: boolean; error?: string }>;
+  proposeAppUpdate: (input: ProposeUpdateInput) => Promise<{ ok: boolean; error?: string }>;
+  approveAppOrUpdate: (appId: string) => Promise<{ ok: boolean; error?: string }>;
+  requestAppChangesAdmin: (appId: string, note: string) => Promise<{ ok: boolean; error?: string }>;
+  rejectAppOrUpdate: (appId: string, reason: string) => Promise<{ ok: boolean; error?: string }>;
+  setAppStatus: (appId: string, status: AppListing['status'], note?: string) => Promise<{ ok: boolean; error?: string }>;
+  archiveAppListing: (appId: string, reason?: string) => Promise<{ ok: boolean; error?: string }>;
+  restoreAppListing: (appId: string) => Promise<{ ok: boolean; error?: string }>;
+  updateAppSearchMetadataAdmin: (
+    appId: string,
+    meta: { alternativeNames: string[]; searchKeywords: string[] },
+  ) => Promise<{ ok: boolean; error?: string }>;
   toggleFeaturedApp: (appId: string) => void;
   setFeaturedRank: (appId: string, rank: number | null) => void;
   toggleTrendingApp: (appId: string) => void;
   toggleVisibilityApp: (appId: string) => void;
-  deleteAppListing: (appId: string) => void;
+  deleteAppListing: (appId: string) => Promise<{ ok: boolean; error?: string }>;
   reviewDeveloperApplication: (uid: string, decision: 'approved' | 'rejected', note?: string) => void;
   setDeveloperStatus: (uid: string, status: DeveloperStatus) => void;
   suspendDeveloperAdmin: (uid: string, reason: string) => void;
@@ -251,7 +268,7 @@ interface StoreContextValue {
     linkPath?: string;
   }) => { ok: boolean; error?: string };
   deleteNotification: (notifId: string) => void;
-  updateSettings: (next: PlatformSettings) => void;
+  updateSettings: (next: PlatformSettings) => Promise<{ ok: boolean; error?: string }>;
 }
 
 const DEFAULT_SETTINGS: PlatformSettings = {
@@ -277,6 +294,18 @@ const DEFAULT_SETTINGS: PlatformSettings = {
 };
 
 const GUEST_WISHLIST_KEY = 'maruf_guest_wishlist_v1';
+
+/**
+ * Converts structured JSON errors thrown by handleFirestoreError into actionable
+ * user-facing messages with safe non-PII context (operation, path, emailVerified).
+ */
+function formatStoreError(err: unknown, fallback: string, userRole?: string | null): string {
+  return formatFirestoreErrorMessage(err, fallback, {
+    isSignedIn: Boolean(firebaseAuth.currentUser),
+    emailVerified: firebaseAuth.currentUser?.emailVerified ?? null,
+    userRole: userRole ?? null,
+  });
+}
 
 const StoreContext = createContext<StoreContextValue | null>(null);
 
@@ -386,15 +415,26 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         setAllDownloadLogs(globalDlLogs);
         setDataRequests(allDataReqs);
       } else if (user.role === 'developer') {
+        let devAppsFailed = false;
         const [devApps, devSubs, myReqs] = await Promise.all([
-          firestoreRepo.fetchDeveloperApps(user.uid).catch(() => []),
+          firestoreRepo.fetchDeveloperApps(user.uid).catch(() => {
+            devAppsFailed = true;
+            return [] as AppListing[];
+          }),
           firestoreRepo.fetchDeveloperSubmissions(user.uid).catch(() => []),
           firestoreRepo.fetchMyDataRequests(user.uid).catch(() => []),
         ]);
-        const merged = new Map<string, AppListing>();
-        pubApps.forEach((a) => merged.set(a.id, a));
-        devApps.forEach((a) => merged.set(a.id, a));
-        setApps(Array.from(merged.values()));
+        setApps((prev) => {
+          const merged = new Map<string, AppListing>();
+          pubApps.forEach((a) => merged.set(a.id, a));
+          if (devAppsFailed) {
+            // Preserve previously loaded developer-owned listings on transient read failure
+            prev.filter((a) => a.developerId === user.uid).forEach((a) => merged.set(a.id, a));
+          } else {
+            devApps.forEach((a) => merged.set(a.id, a));
+          }
+          return Array.from(merged.values());
+        });
         setAppSubmissions(devSubs);
         setDevelopers(myDevRec ? [myDevRec] : []);
         setDataRequests(myReqs);
@@ -505,14 +545,15 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       },
     ): AuditLog => {
       const cleanMeta = sanitizeAuditMetadata(options?.metadata);
+      const safeSummary = summary.trim().slice(0, 400);
       return {
         id: `aud-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
-        actorId: user?.uid || 'system',
-        actorName: user?.displayName || 'System',
-        action,
+        actorId: (user?.uid || 'system').slice(0, 128),
+        actorName: (user?.displayName || 'System').trim().slice(0, 80) || 'System',
+        action: action.trim().slice(0, 80) || 'system.event',
         targetType,
-        targetId,
-        summary,
+        targetId: (targetId || 'unknown').trim().slice(0, 128) || 'unknown',
+        summary: safeSummary.length >= 2 ? safeSummary : 'Audit event recorded.',
         result: options?.result || 'success',
         ...(cleanMeta ? { metadata: cleanMeta } : {}),
         createdAt: new Date().toISOString(),
@@ -536,11 +577,11 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       const exists = currentList.some((item) => item.appId === app.id);
       const nextItem: WishlistItem = {
         appId: app.id,
-        slug: app.slug,
-        name: app.name,
-        developerName: app.developerName,
-        categorySlug: app.categorySlug,
-        iconGlyph: app.iconGlyph,
+        slug: (app.slug || app.id).slice(0, 80),
+        name: (app.name || 'App').slice(0, 80),
+        developerName: (app.developerName || 'Publisher').slice(0, 100),
+        categorySlug: (app.categorySlug || 'tools').slice(0, 40),
+        iconGlyph: (app.iconGlyph || 'layers').slice(0, 40),
         heroImage: app.heroImage,
         addedAt: new Date().toISOString(),
       };
@@ -608,15 +649,17 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       if (cleanComment.length > 600) return { ok: false, error: 'Review must be under 600 characters.' };
 
       const now = new Date().toISOString();
+      const intRating = Math.min(5, Math.max(1, Math.round(rating)));
+      const safeUserName = (user.displayName || 'Member').trim().slice(0, 80) || 'Member';
       const existing = reviews.find((r) => r.appId === appId && r.userId === user.uid);
       const reviewObj: AppReview = existing
-        ? { ...existing, rating, comment: cleanComment, updatedAt: now }
+        ? { ...existing, userName: safeUserName, rating: intRating, comment: cleanComment, updatedAt: now }
         : {
-            id: `rev-${appId}-${user.uid}`,
+            id: `rev-${appId}-${user.uid}`.slice(0, 160),
             appId,
             userId: user.uid,
-            userName: user.displayName,
-            rating,
+            userName: safeUserName,
+            rating: intRating,
             comment: cleanComment,
             createdAt: now,
             updatedAt: now,
@@ -709,12 +752,12 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       const report: AppReport = {
         id: `rep-${Date.now()}`,
         appId: app.id,
-        appName: app.name,
-        appSlug: app.slug,
-        reporterId: user?.uid || 'guest',
-        reporterName: user?.displayName || 'Guest Visitor',
+        appName: (app.name || 'App').slice(0, 80),
+        appSlug: (app.slug || app.id).slice(0, 80),
+        reporterId: (user?.uid || 'guest').slice(0, 128),
+        reporterName: (user?.displayName || 'Guest Visitor').trim().slice(0, 80) || 'Guest Visitor',
         type,
-        details: cleanDetails,
+        details: cleanDetails.slice(0, 1000),
         evidenceUrl: evidenceUrl?.trim() || undefined,
         status: 'open',
         createdAt: new Date().toISOString(),
@@ -908,7 +951,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   );
 
   const submitNewApp = useCallback(
-    (input: SubmitAppInput) => {
+    async (input: SubmitAppInput): Promise<{ ok: boolean; error?: string; app?: AppListing }> => {
       if (!user) return { ok: false, error: 'Sign in required.' };
       const canSubmit =
         user.role === 'admin' || (user.role === 'developer' && user.developerStatus === 'approved');
@@ -932,15 +975,33 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         return { ok: false, error: 'New submissions are temporarily paused by the administrator.' };
       }
       if (input.name.trim().length < 2) return { ok: false, error: 'App name must be at least 2 characters.' };
+      if (input.name.trim().length > 80) return { ok: false, error: 'App name must be 80 characters or fewer.' };
       const pkgCheck = validatePackageName(input.packageName);
       if (!pkgCheck.valid) return { ok: false, error: pkgCheck.error };
+      if (input.packageName.trim().length > 140) {
+        return { ok: false, error: 'Package name must be 140 characters or fewer.' };
+      }
       if (apps.some((a) => a.packageName.toLowerCase() === input.packageName.trim().toLowerCase())) {
         return { ok: false, error: 'An app with this package name already exists in the catalog.' };
       }
       if (input.shortDescription.trim().length < 10) {
         return { ok: false, error: 'Add a short summary (at least 10 characters).' };
       }
-      const urlCheck = validateExternalUrl(input.externalUrl, settings.blockedDomains);
+      if (input.fullDescription.trim().length > 3000) {
+        return { ok: false, error: 'Full description must be 3,000 characters or fewer.' };
+      }
+      if (input.versionName.trim().length > 40) {
+        return { ok: false, error: 'Version name must be 40 characters or fewer.' };
+      }
+      if (input.changelog.trim().length > 1200) {
+        return { ok: false, error: 'Changelog must be 1,200 characters or fewer.' };
+      }
+      const urlCheck = validateUniversalDownloadUrl(
+        input.externalUrl,
+        settings.blockedDomains,
+        settings.allowedDownloadDomains,
+        settings.enforceDownloadAllowlist,
+      );
       if (!urlCheck.valid || !urlCheck.normalizedUrl || !urlCheck.hostDomain) {
         return { ok: false, error: urlCheck.error };
       }
@@ -956,10 +1017,14 @@ export function StoreProvider({ children }: { children: ReactNode }) {
 
       const shaCheck = validateSha256(input.sha256 || '');
       if (!shaCheck.valid) return { ok: false, error: shaCheck.error };
-      if (input.authorizationNote.trim().length < 8) {
-        return { ok: false, error: 'Explain why this external distribution link is authorized.' };
-      }
-      if (input.versionName.trim().length < 1 || input.versionCode < 1) {
+      const resolvedAuthNote = (
+        (input.authorizationNote || '').trim().length >= 8
+          ? (input.authorizationNote || '').trim()
+          : urlCheck.detected?.defaultAuthorizationNote ||
+            'Direct HTTPS download link provided by the app publisher.'
+      ).slice(0, 500);
+      const parsedVersionCode = Number.isFinite(input.versionCode) ? Math.floor(input.versionCode) : 0;
+      if (input.versionName.trim().length < 1 || parsedVersionCode < 1) {
         return { ok: false, error: 'Provide a valid version name and positive version code.' };
       }
 
@@ -994,7 +1059,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       const now = new Date().toISOString();
       const baseSlug = slugify(input.name) || 'app';
       const slug = apps.some((a) => a.slug === baseSlug)
-        ? `${baseSlug}-${Date.now().toString().slice(-4)}`
+        ? `${baseSlug}-${Date.now().toString(36).slice(-4)}-${Math.random().toString(36).slice(2, 5)}`
         : baseSlug;
 
       const isDraft = Boolean(input.saveAsDraft);
@@ -1003,20 +1068,28 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         : user.role === 'admin'
           ? 'published'
           : 'pending_review';
-      const devDisplayName =
-        myDeveloperProfile?.displayName || user.developerProfile?.studioName || user.displayName;
+      const rawDevName = (
+        myDeveloperProfile?.displayName ||
+        user.developerProfile?.studioName ||
+        user.displayName ||
+        'Publisher'
+      ).trim();
+      const devDisplayName = (rawDevName.length >= 2 ? rawDevName : `${rawDevName} Publisher`).slice(0, 100);
+      const rawIconGlyph = (input.iconGlyph || 'layers').trim();
+      const safeIconGlyph = (rawIconGlyph.length >= 2 ? rawIconGlyph : 'layers').slice(0, 40);
+      const uniqueAppId = `app-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 
-      const newApp: AppListing = {
-        id: `app-${Date.now()}`,
+      const baseApp: AppListing = {
+        id: uniqueAppId,
         slug,
-        packageName: input.packageName.trim(),
-        name: input.name.trim(),
+        packageName: input.packageName.trim().slice(0, 140),
+        name: input.name.trim().slice(0, 80),
         shortDescription: input.shortDescription.trim().slice(0, 160),
-        fullDescription: input.fullDescription.trim() || input.shortDescription.trim(),
-        categorySlug: input.categorySlug,
-        appType: input.appType,
-        tags: input.tags.filter(Boolean).slice(0, 6),
-        iconGlyph: input.iconGlyph || 'layers',
+        fullDescription: (input.fullDescription.trim() || input.shortDescription.trim()).slice(0, 3000),
+        categorySlug: input.categorySlug.trim().slice(0, 40),
+        appType: input.appType === 'game' ? 'game' : 'app',
+        tags: input.tags.map((t) => t.trim()).filter(Boolean).slice(0, 6),
+        iconGlyph: safeIconGlyph,
         iconUrl: cleanIconUrl,
         heroImage: cleanHeroImage,
         screenshots: cleanScreenshots,
@@ -1024,30 +1097,42 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         developerName: devDisplayName,
         developerVerified: user.developerStatus === 'approved' || user.role === 'admin',
         currentVersion: {
-          versionName: input.versionName.trim(),
-          versionCode: Math.floor(input.versionCode),
+          versionName: input.versionName.trim().slice(0, 40),
+          versionCode: parsedVersionCode,
           releasedAt: now,
-          fileSizeLabel: input.fileSizeLabel.trim() || 'Varies',
-          minAndroid: input.minAndroid.trim() || 'Android 8+',
-          changelog: input.changelog.trim() || 'Initial catalog listing.',
+          fileSizeLabel: (input.fileSizeLabel.trim() || 'Varies').slice(0, 40),
+          minAndroid: (input.minAndroid.trim() || 'Android 8+').slice(0, 40),
+          changelog: (input.changelog.trim() || 'Initial catalog listing.').slice(0, 1200),
           sha256: input.sha256?.trim() || undefined,
         },
         externalDownload: {
           url: urlCheck.normalizedUrl,
-          hostDomain: urlCheck.hostDomain,
-          sourceLabel: input.sourceLabel.trim() || urlCheck.hostDomain,
-          sourceType: input.sourceType,
-          authorizationNote: input.authorizationNote.trim(),
+          hostDomain: urlCheck.hostDomain.slice(0, 200),
+          sourceLabel: (
+            input.sourceLabel?.trim() ||
+            urlCheck.detected?.sourceLabel ||
+            urlCheck.hostDomain
+          ).slice(0, 120),
+          sourceType: input.sourceType || urlCheck.detected?.sourceType || 'official_site',
+          authorizationNote: resolvedAuthNote,
           linkHealth: 'ok',
           lastVerifiedAt: now,
         },
         privacyPolicyUrl: cleanPrivacyPolicyUrl,
         permissionsSummary:
-          input.permissionsSummary.length > 0
-            ? input.permissionsSummary
+          input.permissionsSummary.filter((p) => p.trim()).length > 0
+            ? input.permissionsSummary.map((p) => p.trim()).filter(Boolean).slice(0, 20)
             : ['See publisher page for permissions'],
-        ageRating: input.ageRating?.trim() || undefined,
+        ageRating: input.ageRating?.trim().slice(0, 20) || undefined,
         sizeVerified: Boolean(input.sizeVerified),
+        alternativeNames:
+          input.alternativeNames && input.alternativeNames.length > 0
+            ? Array.from(new Set(input.alternativeNames.map((s) => s.trim().slice(0, 80)).filter(Boolean))).slice(0, 20)
+            : undefined,
+        searchKeywords:
+          input.searchKeywords && input.searchKeywords.length > 0
+            ? Array.from(new Set(input.searchKeywords.map((s) => s.trim().slice(0, 50)).filter(Boolean))).slice(0, 30)
+            : undefined,
         visible: true,
         status: nextStatus,
         featured: false,
@@ -1061,8 +1146,13 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         publishedAt: nextStatus === 'published' ? now : null,
       };
 
+      const newApp: AppListing = {
+        ...baseApp,
+        searchTokens: computeSearchTokens(baseApp, settings.searchConfig),
+      };
+
       const submission: AppSubmissionRecord = {
-        id: `sub-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        id: `sub-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
         appId: newApp.id,
         appName: newApp.name,
         packageName: newApp.packageName,
@@ -1077,10 +1167,29 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         ...(nextStatus === 'published' ? { reviewedBy: user.displayName, reviewedAt: now } : {}),
       };
 
-      setApps((prev) => [newApp, ...prev]);
-      setAppSubmissions((prev) => [submission, ...prev]);
-      void firestoreRepo.saveApp(newApp).catch(() => {});
-      void firestoreRepo.saveAppSubmission(submission).catch(() => {});
+      // Persist sequentially: saveApp MUST succeed before saveAppSubmission (rules check exists(/apps/{appId}))
+      try {
+        await firestoreRepo.saveApp(newApp);
+      } catch (err) {
+        return {
+          ok: false,
+          error: formatStoreError(
+            err,
+            'Could not save app to database. Verify your connection and email verification status.',
+            user.role,
+          ),
+        };
+      }
+
+      setApps((prev) => [newApp, ...prev.filter((a) => a.id !== newApp.id)]);
+
+      // Submission history record follows app creation sequentially; never delete the app if this secondary log warns
+      try {
+        await firestoreRepo.saveAppSubmission(submission);
+        setAppSubmissions((prev) => [submission, ...prev]);
+      } catch {
+        // Primary app document is safely persisted; submission log warning ignored so app stays intact
+      }
 
       if (nextStatus === 'published') {
         const log = makeAudit(
@@ -1089,16 +1198,33 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           newApp.id,
           `${user.displayName} published ${newApp.name} (${urlCheck.hostDomain}).`,
         );
-        setAuditLogs((prev) => [log, ...prev]);
-        void firestoreRepo.addAuditLog(log).catch(() => {});
+        try {
+          await firestoreRepo.addAuditLog(log);
+          setAuditLogs((prev) => [log, ...prev]);
+        } catch {
+          // Audit log write failure does not roll back saved app
+        }
       }
       return { ok: true, app: newApp };
     },
-    [apps, makeAudit, myDeveloperProfile, settings.blockedDomains, settings.submissionsOpen, user],
+    [
+      apps,
+      makeAudit,
+      myDeveloperProfile,
+      settings.allowedDownloadDomains,
+      settings.blockedDomains,
+      settings.enforceDownloadAllowlist,
+      settings.searchConfig,
+      settings.submissionsOpen,
+      user,
+    ],
   );
 
   const editOrResubmitAppDev = useCallback(
-    (appId: string, input: SubmitAppInput & { submitForReview: boolean }) => {
+    async (
+      appId: string,
+      input: SubmitAppInput & { submitForReview: boolean },
+    ): Promise<{ ok: boolean; error?: string }> => {
       if (!user) return { ok: false, error: 'Sign in required.' };
       const target = apps.find((a) => a.id === appId);
       if (!target) return { ok: false, error: 'App not found.' };
@@ -1117,8 +1243,12 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         }
       }
       if (input.name.trim().length < 2) return { ok: false, error: 'App name must be at least 2 characters.' };
+      if (input.name.trim().length > 80) return { ok: false, error: 'App name must be 80 characters or fewer.' };
       const pkgCheck = validatePackageName(input.packageName);
       if (!pkgCheck.valid) return { ok: false, error: pkgCheck.error };
+      if (input.packageName.trim().length > 140) {
+        return { ok: false, error: 'Package name must be 140 characters or fewer.' };
+      }
       if (
         apps.some(
           (a) =>
@@ -1130,7 +1260,21 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       if (input.shortDescription.trim().length < 10) {
         return { ok: false, error: 'Short description must be at least 10 characters.' };
       }
-      const urlCheck = validateExternalUrl(input.externalUrl, settings.blockedDomains);
+      if (input.fullDescription.trim().length > 3000) {
+        return { ok: false, error: 'Full description must be 3,000 characters or fewer.' };
+      }
+      if (input.versionName.trim().length > 40) {
+        return { ok: false, error: 'Version name must be 40 characters or fewer.' };
+      }
+      if (input.changelog.trim().length > 1200) {
+        return { ok: false, error: 'Changelog must be 1,200 characters or fewer.' };
+      }
+      const urlCheck = validateUniversalDownloadUrl(
+        input.externalUrl,
+        settings.blockedDomains,
+        settings.allowedDownloadDomains,
+        settings.enforceDownloadAllowlist,
+      );
       if (!urlCheck.valid || !urlCheck.normalizedUrl || !urlCheck.hostDomain) {
         return { ok: false, error: urlCheck.error };
       }
@@ -1144,9 +1288,12 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       }
       const shaCheck = validateSha256(input.sha256 || '');
       if (!shaCheck.valid) return { ok: false, error: shaCheck.error };
-      if (input.authorizationNote.trim().length < 8) {
-        return { ok: false, error: 'Authorization statement must be at least 8 characters.' };
-      }
+      const resolvedAuthNote =
+        (input.authorizationNote || '').trim().length >= 8
+          ? (input.authorizationNote || '').trim()
+          : target.externalDownload.authorizationNote ||
+            urlCheck.detected?.defaultAuthorizationNote ||
+            'Direct HTTPS download link provided by the app publisher.';
 
       let cleanIconUrl: string | undefined;
       if (input.iconUrl?.trim()) {
@@ -1170,62 +1317,86 @@ export function StoreProvider({ children }: { children: ReactNode }) {
 
       const now = new Date().toISOString();
       const nextStatus: AppListing['status'] = input.submitForReview ? 'pending_review' : 'draft';
-      const devDisplayName =
-        myDeveloperProfile?.displayName || user.developerProfile?.studioName || target.developerName;
+      const rawEditDevName = (
+        myDeveloperProfile?.displayName ||
+        user.developerProfile?.studioName ||
+        target.developerName ||
+        'Publisher'
+      ).trim();
+      const devDisplayName = (rawEditDevName.length >= 2 ? rawEditDevName : `${rawEditDevName} Publisher`).slice(0, 100);
+      const editVersionCode = Number.isFinite(input.versionCode)
+        ? Math.max(1, Math.floor(input.versionCode))
+        : Math.max(1, target.currentVersion.versionCode);
+      const safeEditGlyph = (input.iconGlyph || target.iconGlyph || 'layers').trim().slice(0, 40);
 
       const patchFields: Record<string, unknown> = {
-        name: input.name.trim(),
-        packageName: input.packageName.trim(),
+        name: input.name.trim().slice(0, 80),
+        packageName: input.packageName.trim().slice(0, 140),
         shortDescription: input.shortDescription.trim().slice(0, 160),
-        fullDescription: input.fullDescription.trim() || input.shortDescription.trim(),
-        categorySlug: input.categorySlug,
+        fullDescription: (input.fullDescription.trim() || input.shortDescription.trim()).slice(0, 3000),
+        categorySlug: input.categorySlug.trim().slice(0, 40),
         appType: input.appType || target.appType,
-        tags: input.tags.filter(Boolean).slice(0, 6),
-        iconGlyph: input.iconGlyph || target.iconGlyph,
+        tags: input.tags.map((t) => t.trim()).filter(Boolean).slice(0, 6),
+        iconGlyph: safeEditGlyph.length >= 2 ? safeEditGlyph : 'layers',
         ...(cleanIconUrl ? { iconUrl: cleanIconUrl } : {}),
         ...(cleanHeroImage ? { heroImage: cleanHeroImage } : {}),
         screenshots: cleanScreenshots,
         developerName: devDisplayName,
         currentVersion: {
           ...target.currentVersion,
-          versionName: input.versionName.trim(),
-          versionCode: Math.max(1, Math.floor(input.versionCode)),
-          fileSizeLabel: input.fileSizeLabel.trim() || target.currentVersion.fileSizeLabel,
-          minAndroid: input.minAndroid.trim() || target.currentVersion.minAndroid,
-          changelog: input.changelog.trim() || target.currentVersion.changelog,
-          sha256: input.sha256?.trim() || undefined,
+          versionName: (input.versionName.trim() || target.currentVersion.versionName).slice(0, 40),
+          versionCode: editVersionCode,
+          fileSizeLabel: (input.fileSizeLabel.trim() || target.currentVersion.fileSizeLabel).slice(0, 40),
+          minAndroid: (input.minAndroid.trim() || target.currentVersion.minAndroid).slice(0, 40),
+          changelog: (input.changelog.trim() || target.currentVersion.changelog).slice(0, 1200),
+          ...(input.sha256?.trim().length === 64 ? { sha256: input.sha256.trim().toLowerCase() } : {}),
           releasedAt: now,
         },
         externalDownload: {
           ...target.externalDownload,
           url: urlCheck.normalizedUrl,
-          hostDomain: urlCheck.hostDomain,
-          sourceLabel: input.sourceLabel.trim() || urlCheck.hostDomain,
-          sourceType: input.sourceType,
-          authorizationNote: input.authorizationNote.trim(),
+          hostDomain: urlCheck.hostDomain.slice(0, 200),
+          sourceLabel: (
+            input.sourceLabel?.trim() ||
+            urlCheck.detected?.sourceLabel ||
+            urlCheck.hostDomain
+          ).slice(0, 120),
+          sourceType: input.sourceType || urlCheck.detected?.sourceType || target.externalDownload.sourceType,
+          authorizationNote: resolvedAuthNote.slice(0, 500),
         },
         ...(cleanPrivacyPolicyUrl ? { privacyPolicyUrl: cleanPrivacyPolicyUrl } : {}),
         permissionsSummary:
-          input.permissionsSummary.length > 0
-            ? input.permissionsSummary
-            : target.permissionsSummary,
-        ...(input.ageRating?.trim() ? { ageRating: input.ageRating.trim() } : {}),
+          input.permissionsSummary.filter((p) => p.trim()).length > 0
+            ? input.permissionsSummary.map((p) => p.trim()).filter(Boolean).slice(0, 20)
+            : target.permissionsSummary.slice(0, 20),
+        ...(input.ageRating?.trim() ? { ageRating: input.ageRating.trim().slice(0, 20) } : {}),
         sizeVerified: Boolean(input.sizeVerified),
         status: nextStatus,
         updatedAt: now,
       };
 
-      const updatedLocal: AppListing = {
+      const draftLocal: AppListing = {
         ...target,
         ...(patchFields as Partial<AppListing>),
       };
+      const searchTokens = computeSearchTokens(draftLocal, settings.searchConfig);
+      patchFields.searchTokens = searchTokens;
+      const updatedLocal: AppListing = { ...draftLocal, searchTokens };
+
+      try {
+        await firestoreRepo.updateAppFields(appId, patchFields);
+      } catch (err) {
+        return {
+          ok: false,
+          error: formatStoreError(err, 'Failed to save listing changes to database.', user.role),
+        };
+      }
 
       setApps((prev) => prev.map((a) => (a.id === appId ? updatedLocal : a)));
-      void firestoreRepo.updateAppFields(appId, patchFields).catch(() => {});
 
       if (input.submitForReview) {
         const sub: AppSubmissionRecord = {
-          id: `sub-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          id: `sub-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
           appId: updatedLocal.id,
           appName: updatedLocal.name,
           packageName: updatedLocal.packageName,
@@ -1241,27 +1412,56 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           status: 'pending_review',
           submittedAt: now,
         };
-        setAppSubmissions((prev) => [sub, ...prev]);
-        void firestoreRepo.saveAppSubmission(sub).catch(() => {});
+        try {
+          await firestoreRepo.saveAppSubmission(sub);
+          setAppSubmissions((prev) => [sub, ...prev]);
+        } catch {
+          // Primary app update succeeded; history log warning does not roll back listing
+        }
       }
 
       return { ok: true };
     },
-    [apps, myDeveloperProfile, settings.blockedDomains, user],
+    [
+      apps,
+      myDeveloperProfile,
+      settings.allowedDownloadDomains,
+      settings.blockedDomains,
+      settings.enforceDownloadAllowlist,
+      settings.searchConfig,
+      user,
+    ],
   );
 
   const updateAppAdmin = useCallback(
-    (appId: string, input: UpdateAppAdminInput) => {
+    async (appId: string, input: UpdateAppAdminInput): Promise<{ ok: boolean; error?: string }> => {
       if (user?.role !== 'admin') return { ok: false, error: 'Admin access required.' };
       const target = apps.find((a) => a.id === appId);
       if (!target) return { ok: false, error: 'Listing not found.' };
       if (input.name.trim().length < 2) {
         return { ok: false, error: 'App name must be at least 2 characters.' };
       }
+      if (input.name.trim().length > 80) {
+        return { ok: false, error: 'App name must be 80 characters or fewer.' };
+      }
       if (input.shortDescription.trim().length < 10) {
         return { ok: false, error: 'Short description must be at least 10 characters.' };
       }
-      const urlCheck = validateExternalUrl(input.externalUrl, settings.blockedDomains);
+      if (input.fullDescription.trim().length > 3000) {
+        return { ok: false, error: 'Full description must be 3,000 characters or fewer.' };
+      }
+      if (input.versionName.trim().length > 40) {
+        return { ok: false, error: 'Version name must be 40 characters or fewer.' };
+      }
+      if (input.changelog.trim().length > 1200) {
+        return { ok: false, error: 'Changelog must be 1,200 characters or fewer.' };
+      }
+      const urlCheck = validateUniversalDownloadUrl(
+        input.externalUrl,
+        settings.blockedDomains,
+        settings.allowedDownloadDomains,
+        settings.enforceDownloadAllowlist,
+      );
       if (!urlCheck.valid || !urlCheck.normalizedUrl || !urlCheck.hostDomain) {
         return { ok: false, error: urlCheck.error };
       }
@@ -1309,42 +1509,79 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       }
 
       const now = new Date().toISOString();
-      const updated: AppListing = {
+      const altNames =
+        input.alternativeNames !== undefined
+          ? Array.from(new Set(input.alternativeNames.map((s) => s.trim()).filter(Boolean))).slice(0, 20)
+          : target.alternativeNames;
+      const keywords =
+        input.searchKeywords !== undefined
+          ? Array.from(new Set(input.searchKeywords.map((s) => s.trim()).filter(Boolean))).slice(0, 30)
+          : target.searchKeywords;
+
+      const safeAdminVersionCode = Number.isFinite(input.versionCode)
+        ? Math.max(1, Math.floor(input.versionCode))
+        : Math.max(1, target.currentVersion.versionCode);
+
+      const draftUpdated: AppListing = {
         ...target,
-        name: input.name.trim(),
+        name: input.name.trim().slice(0, 80),
         shortDescription: input.shortDescription.trim().slice(0, 160),
-        fullDescription: input.fullDescription.trim() || input.shortDescription.trim(),
-        categorySlug: input.categorySlug,
+        fullDescription: (input.fullDescription.trim() || input.shortDescription.trim()).slice(0, 3000),
+        categorySlug: input.categorySlug.trim().slice(0, 40),
         appType: input.appType || target.appType,
         iconUrl: cleanIconUrl,
         heroImage: cleanHeroImage,
         screenshots: cleanScreenshots,
         currentVersion: {
           ...target.currentVersion,
-          versionName: input.versionName.trim() || target.currentVersion.versionName,
-          versionCode: Math.max(1, Math.floor(input.versionCode || target.currentVersion.versionCode)),
-          fileSizeLabel: input.fileSizeLabel.trim() || target.currentVersion.fileSizeLabel,
-          minAndroid: input.minAndroid.trim() || target.currentVersion.minAndroid,
-          changelog: input.changelog.trim() || target.currentVersion.changelog,
+          versionName: (input.versionName.trim() || target.currentVersion.versionName).slice(0, 40),
+          versionCode: safeAdminVersionCode,
+          fileSizeLabel: (input.fileSizeLabel.trim() || target.currentVersion.fileSizeLabel).slice(0, 40),
+          minAndroid: (input.minAndroid.trim() || target.currentVersion.minAndroid).slice(0, 40),
+          changelog: (input.changelog.trim() || target.currentVersion.changelog).slice(0, 1200),
           releasedAt: now,
         },
         externalDownload: {
           ...target.externalDownload,
           url: urlCheck.normalizedUrl,
-          hostDomain: urlCheck.hostDomain,
-          sourceLabel: input.sourceLabel.trim() || urlCheck.hostDomain,
-          sourceType: input.sourceType,
+          hostDomain: urlCheck.hostDomain.slice(0, 200),
+          sourceLabel: (
+            input.sourceLabel?.trim() ||
+            urlCheck.detected?.sourceLabel ||
+            urlCheck.hostDomain
+          ).slice(0, 120),
+          sourceType: input.sourceType || urlCheck.detected?.sourceType || target.externalDownload.sourceType,
           lastVerifiedAt: now,
         },
         privacyPolicyUrl: cleanPrivacyPolicyUrl,
-        ageRating: input.ageRating?.trim() || undefined,
+        ageRating: input.ageRating?.trim().slice(0, 20) || undefined,
         sizeVerified: Boolean(input.sizeVerified),
         featuredRank:
           typeof input.featuredRank === 'number' ? input.featuredRank : target.featuredRank,
         scheduledPublishAt:
-          input.scheduledPublishAt !== undefined ? input.scheduledPublishAt : target.scheduledPublishAt,
+          input.scheduledPublishAt !== undefined
+            ? input.scheduledPublishAt && input.scheduledPublishAt.trim().length > 0
+              ? input.scheduledPublishAt.trim()
+              : null
+            : target.scheduledPublishAt,
+        alternativeNames: altNames,
+        searchKeywords: keywords,
         updatedAt: now,
       };
+      const updated: AppListing = {
+        ...draftUpdated,
+        searchTokens: computeSearchTokens(draftUpdated, settings.searchConfig),
+      };
+
+      try {
+        await firestoreRepo.saveApp(updated);
+      } catch (err) {
+        return {
+          ok: false,
+          error: formatStoreError(err, 'Could not update listing in database.'),
+        };
+      }
+
       const versionChanged =
         updated.currentVersion.versionName !== target.currentVersion.versionName ||
         updated.currentVersion.versionCode !== target.currentVersion.versionCode;
@@ -1377,7 +1614,6 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       }
       setApps((prev) => prev.map((a) => (a.id === appId ? updated : a)));
       setAuditLogs((prev) => [...logsToSave, ...prev]);
-      void firestoreRepo.saveApp(updated).catch(() => {});
       for (const entry of logsToSave) {
         void firestoreRepo.addAuditLog(entry).catch(() => {});
       }
@@ -1402,11 +1638,19 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       }
       return { ok: true };
     },
-    [apps, makeAudit, settings.blockedDomains, user],
+    [
+      apps,
+      makeAudit,
+      settings.allowedDownloadDomains,
+      settings.blockedDomains,
+      settings.enforceDownloadAllowlist,
+      settings.searchConfig,
+      user,
+    ],
   );
 
   const proposeAppUpdate = useCallback(
-    (input: ProposeUpdateInput) => {
+    async (input: ProposeUpdateInput): Promise<{ ok: boolean; error?: string }> => {
       if (!user) return { ok: false, error: 'Sign in required.' };
       const target = apps.find((a) => a.id === input.appId);
       if (!target) return { ok: false, error: 'App not found.' };
@@ -1421,7 +1665,12 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           return { ok: false, error: 'Your app submission privileges are currently restricted by admin.' };
         }
       }
-      const urlCheck = validateExternalUrl(input.externalUrl, settings.blockedDomains);
+      const urlCheck = validateUniversalDownloadUrl(
+        input.externalUrl,
+        settings.blockedDomains,
+        settings.allowedDownloadDomains,
+        settings.enforceDownloadAllowlist,
+      );
       if (!urlCheck.valid || !urlCheck.normalizedUrl || !urlCheck.hostDomain) {
         return { ok: false, error: urlCheck.error };
       }
@@ -1458,52 +1707,93 @@ export function StoreProvider({ children }: { children: ReactNode }) {
 
       const shaCheck = validateSha256(input.sha256 || '');
       if (!shaCheck.valid) return { ok: false, error: shaCheck.error };
-      if (input.versionCode < target.currentVersion.versionCode) {
+      const nextVersionCode = Number.isFinite(input.versionCode) ? Math.floor(input.versionCode) : 0;
+      if (nextVersionCode < Math.max(1, target.currentVersion.versionCode)) {
         return { ok: false, error: 'New version code must be greater than or equal to the current version code.' };
+      }
+      if (!input.versionName.trim()) {
+        return { ok: false, error: 'Provide a valid version name.' };
       }
 
       const now = new Date().toISOString();
-      const pendingChanges = {
-        externalDownloadUrl: urlCheck.normalizedUrl,
-        hostDomain: urlCheck.hostDomain,
-        sourceLabel: input.sourceLabel.trim() || urlCheck.hostDomain,
-        sourceType: input.sourceType,
-        privacyPolicyUrl: cleanPrivacyPolicyUrl,
-        iconUrl: cleanIconUrl,
-        heroImage: cleanHeroImage,
-        screenshots: cleanScreenshots,
-        versionName: input.versionName.trim(),
-        versionCode: Math.floor(input.versionCode),
-        fileSizeLabel: input.fileSizeLabel.trim() || target.currentVersion.fileSizeLabel,
-        changelog: input.changelog.trim() || 'Updated external release link.',
-        sha256: input.sha256?.trim() || undefined,
-        submittedAt: now,
-      };
+      const pendingChanges =
+        sanitizePendingChangesForFirestore(
+          {
+            externalDownloadUrl: urlCheck.normalizedUrl,
+            hostDomain: urlCheck.hostDomain.slice(0, 200),
+            sourceLabel: (
+              input.sourceLabel?.trim() ||
+              urlCheck.detected?.sourceLabel ||
+              urlCheck.hostDomain
+            ).slice(0, 120),
+            sourceType: input.sourceType || urlCheck.detected?.sourceType || target.externalDownload.sourceType,
+            privacyPolicyUrl: cleanPrivacyPolicyUrl,
+            iconUrl: cleanIconUrl,
+            heroImage: cleanHeroImage,
+            screenshots: cleanScreenshots,
+            versionName: input.versionName.trim().slice(0, 40),
+            versionCode: nextVersionCode,
+            fileSizeLabel: (input.fileSizeLabel.trim() || target.currentVersion.fileSizeLabel).slice(0, 40),
+            changelog: (input.changelog.trim() || 'Updated external release link.').slice(0, 1200),
+            sha256: input.sha256?.trim() || undefined,
+            submittedAt: now,
+          },
+          now,
+        ) || {
+          externalDownloadUrl: urlCheck.normalizedUrl,
+          hostDomain: urlCheck.hostDomain.slice(0, 200),
+          sourceLabel: urlCheck.hostDomain.slice(0, 120),
+          sourceType: target.externalDownload.sourceType,
+          versionName: input.versionName.trim().slice(0, 40),
+          versionCode: nextVersionCode,
+          fileSizeLabel: (input.fileSizeLabel.trim() || target.currentVersion.fileSizeLabel).slice(0, 40),
+          changelog: (input.changelog.trim() || 'Updated external release link.').slice(0, 1200),
+          submittedAt: now,
+        };
 
       const sub: AppSubmissionRecord = {
-        id: `sub-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        id: `sub-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
         appId: target.id,
         appName: target.name,
         packageName: target.packageName,
         developerId: target.developerId,
         developerName: myDeveloperProfile?.displayName || target.developerName,
         submissionType: 'update',
-        versionName: pendingChanges.versionName,
-        versionCode: pendingChanges.versionCode,
-        externalUrl: pendingChanges.externalDownloadUrl,
+        versionName: pendingChanges.versionName || target.currentVersion.versionName,
+        versionCode: pendingChanges.versionCode || nextVersionCode,
+        externalUrl: pendingChanges.externalDownloadUrl || urlCheck.normalizedUrl,
         status: 'pending_review',
         submittedAt: now,
       };
 
+      try {
+        await firestoreRepo.updateAppFields(target.id, { pendingChanges, updatedAt: now });
+      } catch (err) {
+        return {
+          ok: false,
+          error: formatStoreError(err, 'Failed to submit app update to database.'),
+        };
+      }
+
       setApps((prev) =>
         prev.map((a) => (a.id === target.id ? { ...a, pendingChanges, updatedAt: now } : a)),
       );
-      setAppSubmissions((prev) => [sub, ...prev]);
-      void firestoreRepo.updateAppFields(target.id, { pendingChanges, updatedAt: now }).catch(() => {});
-      void firestoreRepo.saveAppSubmission(sub).catch(() => {});
+      try {
+        await firestoreRepo.saveAppSubmission(sub);
+        setAppSubmissions((prev) => [sub, ...prev]);
+      } catch {
+        // Primary pendingChanges persisted safely
+      }
       return { ok: true };
     },
-    [apps, myDeveloperProfile, settings.blockedDomains, user],
+    [
+      apps,
+      myDeveloperProfile,
+      settings.allowedDownloadDomains,
+      settings.blockedDomains,
+      settings.enforceDownloadAllowlist,
+      user,
+    ],
   );
 
   const syncLatestSubmissionDecision = useCallback(
@@ -1517,11 +1807,13 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       );
       if (!targetSub) return;
       const now = new Date().toISOString();
+      const safeAdminNote = (adminNote?.trim() || targetSub.adminNote || '').slice(0, 600);
+      const safeReviewedBy = (user?.displayName || '').trim().slice(0, 120);
       const updatedSub: AppSubmissionRecord = {
         ...targetSub,
         status,
-        adminNote: adminNote?.trim() || targetSub.adminNote,
-        reviewedBy: user?.displayName,
+        ...(safeAdminNote ? { adminNote: safeAdminNote } : {}),
+        ...(safeReviewedBy ? { reviewedBy: safeReviewedBy } : {}),
         reviewedAt: now,
       };
       setAppSubmissions((prev) => prev.map((s) => (s.id === targetSub.id ? updatedSub : s)));
@@ -1531,16 +1823,22 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   );
 
   const approveAppOrUpdate = useCallback(
-    (appId: string) => {
-      if (user?.role !== 'admin') return;
+    async (appId: string): Promise<{ ok: boolean; error?: string }> => {
+      if (user?.role !== 'admin') return { ok: false, error: 'Admin access required.' };
       const target = apps.find((a) => a.id === appId);
-      if (!target) return;
+      if (!target) return { ok: false, error: 'App not found.' };
       const now = new Date().toISOString();
 
-      const updated: AppListing = target.pendingChanges
+      const draftUpdated: AppListing = target.pendingChanges
         ? {
             ...target,
             status: 'published',
+            visible: true,
+            softDeleted: false,
+            archivedAt: null,
+            deletedAt: null,
+            deletedBy: null,
+            previousStatus: null,
             rejectionReason: null,
             adminNote: null,
             iconUrl: target.pendingChanges.iconUrl || target.iconUrl,
@@ -1575,12 +1873,29 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         : {
             ...target,
             status: 'published',
+            visible: true,
+            softDeleted: false,
+            archivedAt: null,
+            deletedAt: null,
+            deletedBy: null,
+            previousStatus: null,
             rejectionReason: null,
             adminNote: null,
             externalDownload: { ...target.externalDownload, linkHealth: 'ok', lastVerifiedAt: now },
             updatedAt: now,
             publishedAt: target.publishedAt || now,
           };
+
+      const updated: AppListing = {
+        ...draftUpdated,
+        searchTokens: computeSearchTokens(draftUpdated, settings.searchConfig),
+      };
+
+      try {
+        await firestoreRepo.saveApp(updated);
+      } catch (err) {
+        return { ok: false, error: formatStoreError(err, 'Could not publish app.') };
+      }
 
       const approvedNewVersion =
         Boolean(target.pendingChanges) &&
@@ -1622,7 +1937,6 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       setApps((prev) => prev.map((a) => (a.id === appId ? updated : a)));
       setAuditLogs((prev) => [...logsToSave, ...prev]);
       syncLatestSubmissionDecision(appId, 'approved');
-      void firestoreRepo.saveApp(updated).catch(() => {});
       for (const entry of logsToSave) {
         void firestoreRepo.addAuditLog(entry).catch(() => {});
       }
@@ -1645,15 +1959,16 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         }));
         void firestoreRepo.saveAppVersion(appId, archived).catch(() => {});
       }
+      return { ok: true };
     },
-    [apps, makeAudit, syncLatestSubmissionDecision, user],
+    [apps, makeAudit, settings.searchConfig, syncLatestSubmissionDecision, user],
   );
 
   const requestAppChangesAdmin = useCallback(
-    (appId: string, note: string) => {
-      if (user?.role !== 'admin') return;
+    async (appId: string, note: string): Promise<{ ok: boolean; error?: string }> => {
+      if (user?.role !== 'admin') return { ok: false, error: 'Admin access required.' };
       const target = apps.find((a) => a.id === appId);
-      if (!target) return;
+      if (!target) return { ok: false, error: 'App not found.' };
       const cleanNote = note.trim() || 'Please update the app metadata or download URL and resubmit.';
       const now = new Date().toISOString();
 
@@ -1673,6 +1988,12 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             updatedAt: now,
           };
 
+      try {
+        await firestoreRepo.saveApp(updated);
+      } catch (err) {
+        return { ok: false, error: formatStoreError(err, 'Failed to request changes.') };
+      }
+
       const log = makeAudit(
         'app.changes_requested',
         'app',
@@ -1682,17 +2003,17 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       setApps((prev) => prev.map((a) => (a.id === appId ? updated : a)));
       setAuditLogs((prev) => [log, ...prev]);
       syncLatestSubmissionDecision(appId, 'changes_requested', cleanNote);
-      void firestoreRepo.saveApp(updated).catch(() => {});
       void firestoreRepo.addAuditLog(log).catch(() => {});
+      return { ok: true };
     },
     [apps, makeAudit, syncLatestSubmissionDecision, user],
   );
 
   const rejectAppOrUpdate = useCallback(
-    (appId: string, reason: string) => {
-      if (user?.role !== 'admin') return;
+    async (appId: string, reason: string): Promise<{ ok: boolean; error?: string }> => {
+      if (user?.role !== 'admin') return { ok: false, error: 'Admin access required.' };
       const target = apps.find((a) => a.id === appId);
-      if (!target) return;
+      if (!target) return { ok: false, error: 'App not found.' };
       const cleanReason = reason.trim() || 'External source could not be verified.';
       const now = new Date().toISOString();
 
@@ -1713,6 +2034,12 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             updatedAt: now,
           };
 
+      try {
+        await firestoreRepo.saveApp(updated);
+      } catch (err) {
+        return { ok: false, error: formatStoreError(err, 'Failed to reject app.') };
+      }
+
       const log = makeAudit(
         'app.rejected',
         'app',
@@ -1722,26 +2049,46 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       setApps((prev) => prev.map((a) => (a.id === appId ? updated : a)));
       setAuditLogs((prev) => [log, ...prev]);
       syncLatestSubmissionDecision(appId, 'rejected', cleanReason);
-      void firestoreRepo.saveApp(updated).catch(() => {});
       void firestoreRepo.addAuditLog(log).catch(() => {});
+      return { ok: true };
     },
     [apps, makeAudit, syncLatestSubmissionDecision, user],
   );
 
   const setAppStatus = useCallback(
-    (appId: string, status: AppListing['status'], note?: string) => {
-      if (user?.role !== 'admin') return;
+    async (
+      appId: string,
+      status: AppListing['status'],
+      note?: string,
+    ): Promise<{ ok: boolean; error?: string }> => {
+      if (user?.role !== 'admin') return { ok: false, error: 'Admin access required.' };
       const target = apps.find((a) => a.id === appId);
-      if (!target) return;
+      if (!target) return { ok: false, error: 'App not found.' };
       const now = new Date().toISOString();
       const updated: AppListing = {
         ...target,
+        previousStatus:
+          status === 'archived' || status === 'suspended'
+            ? target.status !== 'archived'
+              ? target.status
+              : target.previousStatus || 'draft'
+            : target.previousStatus,
         status,
+        visible: status === 'archived' ? false : target.visible,
+        softDeleted: status === 'archived' ? true : false,
+        archivedAt: status === 'archived' ? now : status === 'published' ? null : target.archivedAt,
         featured: status === 'published' ? target.featured : false,
         rejectionReason: note || target.rejectionReason,
         adminNote: note || target.adminNote,
         updatedAt: now,
       };
+
+      try {
+        await firestoreRepo.saveApp(updated);
+      } catch (err) {
+        return { ok: false, error: formatStoreError(err, 'Failed to update status.') };
+      }
+
       const log = makeAudit(
         `app.${status}`,
         'app',
@@ -1750,10 +2097,148 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       );
       setApps((prev) => prev.map((a) => (a.id === appId ? updated : a)));
       setAuditLogs((prev) => [log, ...prev]);
-      void firestoreRepo.saveApp(updated).catch(() => {});
       void firestoreRepo.addAuditLog(log).catch(() => {});
+      return { ok: true };
     },
     [apps, makeAudit, user],
+  );
+
+  const archiveAppListing = useCallback(
+    async (appId: string, reason?: string): Promise<{ ok: boolean; error?: string }> => {
+      if (user?.role !== 'admin') return { ok: false, error: 'Admin access required.' };
+      const target = apps.find((a) => a.id === appId);
+      if (!target) return { ok: false, error: 'App not found.' };
+      const now = new Date().toISOString();
+      const prevStatus = target.status !== 'archived' ? target.status : target.previousStatus || 'draft';
+      const updated: AppListing = {
+        ...target,
+        previousStatus: prevStatus,
+        status: 'archived',
+        visible: false,
+        featured: false,
+        trending: false,
+        softDeleted: true,
+        archivedAt: now,
+        deletedAt: now,
+        deletedBy: user.uid,
+        adminNote: reason?.trim() || 'Archived by administrator (recoverable).',
+        updatedAt: now,
+      };
+
+      try {
+        await firestoreRepo.saveApp(updated);
+      } catch (err) {
+        return { ok: false, error: formatStoreError(err, 'Failed to archive app.') };
+      }
+
+      const log = makeAudit(
+        'app.archived',
+        'app',
+        appId,
+        `Archived ${target.name} (recoverable; previous status: ${prevStatus}).`,
+        { result: 'warning', metadata: { previousStatus: prevStatus } },
+      );
+      setApps((prev) => prev.map((a) => (a.id === appId ? updated : a)));
+      setAuditLogs((prev) => [log, ...prev]);
+      void firestoreRepo.addAuditLog(log).catch(() => {});
+      return { ok: true };
+    },
+    [apps, makeAudit, user],
+  );
+
+  const restoreAppListing = useCallback(
+    async (appId: string): Promise<{ ok: boolean; error?: string }> => {
+      if (user?.role !== 'admin') return { ok: false, error: 'Admin access required.' };
+      const target = apps.find((a) => a.id === appId);
+      if (!target) return { ok: false, error: 'App not found.' };
+      const now = new Date().toISOString();
+      const restoredStatus: AppListing['status'] =
+        target.previousStatus && target.previousStatus !== 'archived'
+          ? target.previousStatus
+          : 'draft';
+      const updated: AppListing = {
+        ...target,
+        status: restoredStatus,
+        previousStatus: null,
+        visible: true,
+        softDeleted: false,
+        archivedAt: null,
+        deletedAt: null,
+        deletedBy: null,
+        adminNote: null,
+        updatedAt: now,
+      };
+
+      try {
+        await firestoreRepo.saveApp(updated);
+      } catch (err) {
+        return { ok: false, error: formatStoreError(err, 'Failed to restore app.') };
+      }
+
+      const log = makeAudit(
+        'app.restored',
+        'app',
+        appId,
+        `Restored ${target.name} to status "${restoredStatus}".`,
+        { result: 'success', metadata: { restoredStatus } },
+      );
+      setApps((prev) => prev.map((a) => (a.id === appId ? updated : a)));
+      setAuditLogs((prev) => [log, ...prev]);
+      void firestoreRepo.addAuditLog(log).catch(() => {});
+      return { ok: true };
+    },
+    [apps, makeAudit, user],
+  );
+
+  const updateAppSearchMetadataAdmin = useCallback(
+    async (
+      appId: string,
+      meta: { alternativeNames: string[]; searchKeywords: string[] },
+    ): Promise<{ ok: boolean; error?: string }> => {
+      if (user?.role !== 'admin') return { ok: false, error: 'Admin access required.' };
+      const target = apps.find((a) => a.id === appId);
+      if (!target) return { ok: false, error: 'App not found.' };
+      const now = new Date().toISOString();
+      const alternativeNames = Array.from(
+        new Set(meta.alternativeNames.map((s) => s.trim().slice(0, 80)).filter(Boolean)),
+      ).slice(0, 20);
+      const searchKeywords = Array.from(
+        new Set(meta.searchKeywords.map((s) => s.trim().slice(0, 50)).filter(Boolean)),
+      ).slice(0, 30);
+      const draft: AppListing = {
+        ...target,
+        alternativeNames,
+        searchKeywords,
+        updatedAt: now,
+      };
+      const searchTokens = computeSearchTokens(draft, settings.searchConfig);
+      const updated: AppListing = { ...draft, searchTokens };
+
+      try {
+        await firestoreRepo.saveApp(updated);
+      } catch (err) {
+        return { ok: false, error: formatStoreError(err, 'Failed to save search metadata.') };
+      }
+
+      const log = makeAudit(
+        'app.search_metadata_updated',
+        'app',
+        appId,
+        `Updated search keywords and aliases for ${target.name}.`,
+        {
+          result: 'success',
+          metadata: {
+            alternativeNamesCount: alternativeNames.length,
+            keywordsCount: searchKeywords.length,
+          },
+        },
+      );
+      setApps((prev) => prev.map((a) => (a.id === appId ? updated : a)));
+      setAuditLogs((prev) => [log, ...prev]);
+      void firestoreRepo.addAuditLog(log).catch(() => {});
+      return { ok: true };
+    },
+    [apps, makeAudit, settings.searchConfig, user],
   );
 
   const toggleFeaturedApp = useCallback(
@@ -1880,15 +2365,35 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   );
 
   const deleteAppListing = useCallback(
-    (appId: string) => {
-      if (user?.role !== 'admin') return;
+    async (appId: string): Promise<{ ok: boolean; error?: string }> => {
+      if (user?.role !== 'admin') return { ok: false, error: 'Admin access required.' };
       const target = apps.find((a) => a.id === appId);
-      if (!target) return;
-      const log = makeAudit('app.deleted', 'app', appId, `Deleted listing ${target.name}.`);
+      if (!target) return { ok: false, error: 'App not found.' };
+      try {
+        await firestoreRepo.deleteApp(appId);
+      } catch (err) {
+        return {
+          ok: false,
+          error: formatStoreError(err, 'Could not permanently delete app.'),
+        };
+      }
+      const log = makeAudit(
+        'app.permanently_deleted',
+        'app',
+        appId,
+        `Permanently deleted listing ${target.name} (${target.packageName}).`,
+        {
+          result: 'warning',
+          metadata: {
+            packageName: target.packageName,
+            previousStatus: target.status,
+          },
+        },
+      );
       setApps((prev) => prev.filter((a) => a.id !== appId));
       setAuditLogs((prev) => [log, ...prev]);
-      void firestoreRepo.deleteApp(appId).catch(() => {});
       void firestoreRepo.addAuditLog(log).catch(() => {});
+      return { ok: true };
     },
     [apps, makeAudit, user],
   );
@@ -1899,10 +2404,11 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       const app = developerApplications.find((a) => a.uid === uid);
       if (!app) return;
       const now = new Date().toISOString();
+      const safeNote = note !== undefined ? note.trim().slice(0, 400) : app.adminNote?.slice(0, 400);
       const updatedApp: DeveloperApplication = {
         ...app,
         status: decision,
-        adminNote: note,
+        ...(safeNote !== undefined ? { adminNote: safeNote } : {}),
         reviewedAt: now,
       };
       const targetUser = users.find((u) => u.uid === uid);
@@ -2160,8 +2666,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       const updated: AppReport = {
         ...report,
         status,
-        resolutionNote: note.trim(),
-        resolvedBy: user.displayName,
+        resolutionNote: note.trim().slice(0, 400),
+        resolvedBy: (user.displayName || 'Admin').trim().slice(0, 80),
       };
       const log = makeAudit(
         `report.${status}`,
@@ -2223,9 +2729,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   );
 
   const updateSettings = useCallback(
-    (next: PlatformSettings) => {
-      if (user?.role !== 'admin') return;
-      const sanitizedNext: PlatformSettings = {
+    async (next: PlatformSettings): Promise<{ ok: boolean; error?: string }> => {
+      if (user?.role !== 'admin') return { ok: false, error: 'Admin access required.' };
+      const sanitizedNext = sanitizeSettingsForFirestore({
         ...next,
         blockedDomains: Array.from(
           new Set(
@@ -2250,7 +2756,17 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         officialWebsite: next.officialWebsite?.trim()
           ? validateExternalUrl(next.officialWebsite.trim(), next.blockedDomains).normalizedUrl || ''
           : '',
-      };
+      });
+
+      try {
+        await firestoreRepo.saveSettings(sanitizedNext);
+      } catch (err) {
+        return {
+          ok: false,
+          error: formatStoreError(err, 'Could not save platform settings to database.'),
+        };
+      }
+
       const log = makeAudit(
         'settings.updated',
         'settings',
@@ -2268,8 +2784,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       );
       setSettings(sanitizedNext);
       setAuditLogs((prev) => [log, ...prev]);
-      void firestoreRepo.saveSettings(sanitizedNext).catch(() => {});
       void firestoreRepo.addAuditLog(log).catch(() => {});
+      return { ok: true };
     },
     [makeAudit, user],
   );
@@ -2640,6 +3156,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       requestAppChangesAdmin,
       rejectAppOrUpdate,
       setAppStatus,
+      archiveAppListing,
+      restoreAppListing,
+      updateAppSearchMetadataAdmin,
       toggleFeaturedApp,
       setFeaturedRank,
       toggleTrendingApp,
@@ -2709,6 +3228,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       requestAppChangesAdmin,
       rejectAppOrUpdate,
       setAppStatus,
+      archiveAppListing,
+      restoreAppListing,
+      updateAppSearchMetadataAdmin,
       toggleFeaturedApp,
       setFeaturedRank,
       toggleTrendingApp,

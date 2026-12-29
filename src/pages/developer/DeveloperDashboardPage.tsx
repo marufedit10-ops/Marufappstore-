@@ -31,12 +31,11 @@ import {
   XCircle,
 } from 'lucide-react';
 import { CATEGORIES, getCategoryMeta } from '../../config/brand';
-import { ALLOWED_SOURCE_TYPES } from '../../config/security';
 import { useAuth } from '../../contexts/AuthContext';
 import { useStore } from '../../contexts/StoreContext';
 import { usePromotions } from '../../contexts/PromotionContext';
 import { useToast } from '../../contexts/ToastContext';
-import type { AppListing, ExternalSourceType } from '../../types/app';
+import type { AppListing } from '../../types/app';
 import { formatCount, formatDate, formatRelativeDate } from '../../utils/catalog';
 import { toSafeHref } from '../../utils/urlValidator';
 import { AppIconTile, ICON_GLYPH_OPTIONS } from '../../components/apps/AppIconTile';
@@ -99,12 +98,10 @@ export function DeveloperDashboardPage() {
   const [changelog, setChangelog] = useState('');
   const [externalUrl, setExternalUrl] = useState('');
   const [privacyPolicyUrl, setPrivacyPolicyUrl] = useState('');
-  const [sourceLabel, setSourceLabel] = useState('');
-  const [sourceType, setSourceType] = useState<ExternalSourceType>('github_release');
-  const [authorizationNote, setAuthorizationNote] = useState('');
   const [sha256, setSha256] = useState('');
   const [tagsInput, setTagsInput] = useState('');
   const [permissionsInput, setPermissionsInput] = useState('');
+  const [savingNew, setSavingNew] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
 
   // Edit / resubmit modal for non-published apps
@@ -117,13 +114,12 @@ export function DeveloperDashboardPage() {
   const [updIconUrl, setUpdIconUrl] = useState('');
   const [updHeroImage, setUpdHeroImage] = useState('');
   const [updScreensRaw, setUpdScreensRaw] = useState('');
-  const [updSourceLabel, setUpdSourceLabel] = useState('');
-  const [updSourceType, setUpdSourceType] = useState<ExternalSourceType>('official_site');
   const [updVersionName, setUpdVersionName] = useState('');
   const [updVersionCode, setUpdVersionCode] = useState('');
   const [updSize, setUpdSize] = useState('');
   const [updChangelog, setUpdChangelog] = useState('');
   const [updSha, setUpdSha] = useState('');
+  const [savingUpdate, setSavingUpdate] = useState(false);
   const [updError, setUpdError] = useState<string | null>(null);
 
   // Resend verification loading
@@ -289,8 +285,6 @@ export function DeveloperDashboardPage() {
     setChangelog('');
     setExternalUrl('');
     setPrivacyPolicyUrl('');
-    setSourceLabel('');
-    setAuthorizationNote('');
     setSha256('');
     setIconUrl('');
     setHeroImage('');
@@ -303,55 +297,59 @@ export function DeveloperDashboardPage() {
     setPermissionsInput('');
   };
 
-  const handleSubmitNew = (saveAsDraft: boolean, e?: FormEvent) => {
+  const handleSubmitNew = async (saveAsDraft: boolean, e?: FormEvent) => {
     e?.preventDefault();
-    const result = submitNewApp({
-      name,
-      packageName,
-      appType,
-      shortDescription,
-      fullDescription,
-      categorySlug,
-      tags: tagsInput.split(',').map((t) => t.trim()).filter(Boolean),
-      iconGlyph,
-      iconUrl: iconUrl.trim() || undefined,
-      heroImage: heroImage.trim() || undefined,
-      versionName,
-      versionCode: Number(versionCode) || 0,
-      fileSizeLabel: fileSizeLabel || 'Varies',
-      sizeVerified,
-      ageRating: ageRating.trim() || undefined,
-      minAndroid,
-      changelog,
-      sha256,
-      externalUrl,
-      privacyPolicyUrl: privacyPolicyUrl.trim() || undefined,
-      sourceLabel,
-      sourceType,
-      authorizationNote,
-      permissionsSummary: permissionsInput
-        .split(',')
-        .map((p) => p.trim())
-        .filter(Boolean),
-      screenshots: screenshotsList,
-      saveAsDraft,
-    });
+    if (savingNew) return;
+    setSavingNew(true);
+    setFormError(null);
+    try {
+      const result = await submitNewApp({
+        name,
+        packageName,
+        appType,
+        shortDescription,
+        fullDescription,
+        categorySlug,
+        tags: tagsInput.split(',').map((t) => t.trim()).filter(Boolean),
+        iconGlyph,
+        iconUrl: iconUrl.trim() || undefined,
+        heroImage: heroImage.trim() || undefined,
+        versionName,
+        versionCode: Number(versionCode) || 0,
+        fileSizeLabel: fileSizeLabel || 'Varies',
+        sizeVerified,
+        ageRating: ageRating.trim() || undefined,
+        minAndroid,
+        changelog,
+        sha256,
+        externalUrl,
+        privacyPolicyUrl: privacyPolicyUrl.trim() || undefined,
+        permissionsSummary: permissionsInput
+          .split(',')
+          .map((p) => p.trim())
+          .filter(Boolean),
+        screenshots: screenshotsList,
+        saveAsDraft,
+      });
 
-    if (!result.ok) {
-      setFormError(result.error || 'Could not save app listing.');
-      return;
+      if (!result.ok) {
+        setFormError(result.error || 'Could not save app listing.');
+        return;
+      }
+
+      resetSubmitForm();
+      setActiveTab('listings');
+      notify(
+        saveAsDraft
+          ? `${result.app?.name} saved as draft.`
+          : user.role === 'admin'
+            ? `${result.app?.name} published directly.`
+            : `${result.app?.name} submitted for admin approval.`,
+        'success',
+      );
+    } finally {
+      setSavingNew(false);
     }
-
-    resetSubmitForm();
-    setActiveTab('listings');
-    notify(
-      saveAsDraft
-        ? `${result.app?.name} saved as draft.`
-        : user.role === 'admin'
-          ? `${result.app?.name} published directly.`
-          : `${result.app?.name} submitted for admin approval.`,
-      'success',
-    );
   };
 
   const openUpdateModal = (app: AppListing) => {
@@ -363,45 +361,48 @@ export function DeveloperDashboardPage() {
     setUpdScreensRaw(
       (app.pendingChanges?.screenshots || app.screenshots || []).join('\n'),
     );
-    setUpdSourceLabel(app.pendingChanges?.sourceLabel || app.externalDownload.sourceLabel);
-    setUpdSourceType(app.pendingChanges?.sourceType || app.externalDownload.sourceType);
     setUpdVersionName(app.pendingChanges?.versionName || app.currentVersion.versionName);
     setUpdVersionCode(String(app.pendingChanges?.versionCode || app.currentVersion.versionCode + 1));
     setUpdSize(app.pendingChanges?.fileSizeLabel || app.currentVersion.fileSizeLabel);
     setUpdChangelog(app.pendingChanges?.changelog || '');
     setUpdSha(app.pendingChanges?.sha256 || app.currentVersion.sha256 || '');
+    setSavingUpdate(false);
     setUpdError(null);
   };
 
-  const handleUpdateSubmit = (e: FormEvent) => {
+  const handleUpdateSubmit = async (e: FormEvent) => {
     e.preventDefault();
-    if (!updatingApp) return;
-    const updScreenshots = updScreensRaw
-      .split(/[\n,]+/)
-      .map((s) => s.trim())
-      .filter(Boolean);
+    if (!updatingApp || savingUpdate) return;
+    setSavingUpdate(true);
+    setUpdError(null);
+    try {
+      const updScreenshots = updScreensRaw
+        .split(/[\n,]+/)
+        .map((s) => s.trim())
+        .filter(Boolean);
 
-    const res = proposeAppUpdate({
-      appId: updatingApp.id,
-      externalUrl: updUrl,
-      sourceLabel: updSourceLabel,
-      sourceType: updSourceType,
-      privacyPolicyUrl: updPrivacyUrl.trim() || undefined,
-      iconUrl: updIconUrl.trim() || undefined,
-      heroImage: updHeroImage.trim() || undefined,
-      screenshots: updScreenshots.length > 0 ? updScreenshots : undefined,
-      versionName: updVersionName,
-      versionCode: Number(updVersionCode) || 0,
-      fileSizeLabel: updSize,
-      changelog: updChangelog,
-      sha256: updSha,
-    });
-    if (!res.ok) {
-      setUpdError(res.error || 'Could not queue update.');
-      return;
+      const res = await proposeAppUpdate({
+        appId: updatingApp.id,
+        externalUrl: updUrl,
+        privacyPolicyUrl: updPrivacyUrl.trim() || undefined,
+        iconUrl: updIconUrl.trim() || undefined,
+        heroImage: updHeroImage.trim() || undefined,
+        screenshots: updScreenshots.length > 0 ? updScreenshots : undefined,
+        versionName: updVersionName,
+        versionCode: Number(updVersionCode) || 0,
+        fileSizeLabel: updSize,
+        changelog: updChangelog,
+        sha256: updSha,
+      });
+      if (!res.ok) {
+        setUpdError(res.error || 'Could not queue update.');
+        return;
+      }
+      notify(`Proposed update for ${updatingApp.name} submitted for admin review.`, 'success');
+      setUpdatingApp(null);
+    } finally {
+      setSavingUpdate(false);
     }
-    notify(`Proposed update for ${updatingApp.name} submitted for admin review.`, 'success');
-    setUpdatingApp(null);
   };
 
   const devStudioTitle =
@@ -1067,16 +1068,19 @@ export function DeveloperDashboardPage() {
 
             <div className="space-y-1.5 md:col-span-2">
               <label htmlFor="sub-url" className="block text-xs font-medium text-[#A8A8B3]">
-                External APK Download URL (HTTPS) *
+                Download URL *
               </label>
               <input
                 id="sub-url"
                 type="url"
                 value={externalUrl}
                 onChange={(e) => setExternalUrl(e.target.value)}
-                placeholder="https://github.com/yourstudio/app/releases/tag/v1.0.0"
+                placeholder="https://example.com/app.apk or supported HTTPS link"
                 className="glass-input w-full rounded-xl px-3.5 py-2.5 text-sm font-mono"
               />
+              <p className="text-[11px] text-[#74747F]">
+                Supports direct HTTPS APK URLs, GitHub Releases, MediaFire, Telegram, Google Drive, Dropbox, and MEGA. Query parameters and tokens are preserved automatically.
+              </p>
             </div>
 
             <div className="space-y-1.5 md:col-span-2">
@@ -1090,52 +1094,6 @@ export function DeveloperDashboardPage() {
                 onChange={(e) => setPrivacyPolicyUrl(e.target.value)}
                 placeholder="https://yourstudio.example/privacy-policy"
                 className="glass-input w-full rounded-xl px-3.5 py-2.5 text-sm font-mono"
-              />
-            </div>
-
-            <div className="space-y-1.5">
-              <label htmlFor="sub-source-type" className="block text-xs font-medium text-[#A8A8B3]">
-                Source type
-              </label>
-              <select
-                id="sub-source-type"
-                value={sourceType}
-                onChange={(e) => setSourceType(e.target.value as ExternalSourceType)}
-                className="glass-input w-full rounded-xl px-3.5 py-2.5 text-sm"
-              >
-                {ALLOWED_SOURCE_TYPES.map((s) => (
-                  <option key={s.value} value={s.value} className="bg-[#0B0B0F]">
-                    {s.label}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            <div className="space-y-1.5">
-              <label htmlFor="sub-source-label" className="block text-xs font-medium text-[#A8A8B3]">
-                Source display label
-              </label>
-              <input
-                id="sub-source-label"
-                type="text"
-                value={sourceLabel}
-                onChange={(e) => setSourceLabel(e.target.value)}
-                placeholder="e.g. GitHub Official Releases"
-                className="glass-input w-full rounded-xl px-3.5 py-2.5 text-sm"
-              />
-            </div>
-
-            <div className="space-y-1.5 md:col-span-2">
-              <label htmlFor="sub-auth" className="block text-xs font-medium text-[#A8A8B3]">
-                Distribution authorization statement *
-              </label>
-              <input
-                id="sub-auth"
-                type="text"
-                value={authorizationNote}
-                onChange={(e) => setAuthorizationNote(e.target.value)}
-                placeholder="Confirm you own or are authorized to link this release page..."
-                className="glass-input w-full rounded-xl px-3.5 py-2.5 text-sm"
               />
             </div>
 
@@ -1276,15 +1234,26 @@ export function DeveloperDashboardPage() {
               </button>
               <button
                 type="button"
-                onClick={() => handleSubmitNew(true)}
-                className="px-4 py-2.5 rounded-xl border border-white/15 text-xs font-semibold text-[#F7F7FA] hover:border-white/35 inline-flex items-center gap-1.5"
+                disabled={savingNew}
+                onClick={() => void handleSubmitNew(true)}
+                className="px-4 py-2.5 rounded-xl border border-white/15 text-xs font-semibold text-[#F7F7FA] hover:border-white/35 disabled:opacity-50 inline-flex items-center gap-1.5"
               >
                 <Save className="w-3.5 h-3.5" />
-                <span>Save Draft</span>
+                <span>{savingNew ? 'Saving...' : 'Save Draft'}</span>
               </button>
-              <button type="submit" className="gold-button px-6 py-2.5 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5">
+              <button
+                type="submit"
+                disabled={savingNew}
+                className="gold-button px-6 py-2.5 rounded-xl text-xs font-semibold disabled:opacity-50 inline-flex items-center gap-1.5"
+              >
                 <Send className="w-3.5 h-3.5" />
-                <span>{user.role === 'admin' ? 'Publish Listing' : 'Submit for Review'}</span>
+                <span>
+                  {savingNew
+                    ? 'Saving...'
+                    : user.role === 'admin'
+                      ? 'Publish Listing'
+                      : 'Submit for Review'}
+                </span>
               </button>
             </div>
           </form>
@@ -1534,7 +1503,7 @@ export function DeveloperDashboardPage() {
             <form onSubmit={handleUpdateSubmit} className="space-y-4">
               <div className="space-y-1.5">
                 <label htmlFor="upd-url" className="block text-xs font-medium text-[#A8A8B3]">
-                  External APK Download URL (HTTPS) *
+                  Download URL *
                 </label>
                 <input
                   id="upd-url"
@@ -1542,6 +1511,7 @@ export function DeveloperDashboardPage() {
                   required
                   value={updUrl}
                   onChange={(e) => setUpdUrl(e.target.value)}
+                  placeholder="https://example.com/app.apk or supported HTTPS link"
                   className="glass-input w-full rounded-lg px-3 py-2 text-sm font-mono"
                 />
               </div>
@@ -1589,31 +1559,17 @@ export function DeveloperDashboardPage() {
                 </div>
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
-                <div className="space-y-1.5">
-                  <label htmlFor="upd-label" className="block text-xs font-medium text-[#A8A8B3]">
-                    Source label
-                  </label>
-                  <input
-                    id="upd-label"
-                    type="text"
-                    value={updSourceLabel}
-                    onChange={(e) => setUpdSourceLabel(e.target.value)}
-                    className="glass-input w-full rounded-lg px-3 py-2 text-sm"
-                  />
-                </div>
-                <div className="space-y-1.5">
-                  <label htmlFor="upd-size" className="block text-xs font-medium text-[#A8A8B3]">
-                    Size label
-                  </label>
-                  <input
-                    id="upd-size"
-                    type="text"
-                    value={updSize}
-                    onChange={(e) => setUpdSize(e.target.value)}
-                    className="glass-input w-full rounded-lg px-3 py-2 text-sm"
-                  />
-                </div>
+              <div className="space-y-1.5">
+                <label htmlFor="upd-size" className="block text-xs font-medium text-[#A8A8B3]">
+                  Size label
+                </label>
+                <input
+                  id="upd-size"
+                  type="text"
+                  value={updSize}
+                  onChange={(e) => setUpdSize(e.target.value)}
+                  className="glass-input w-full rounded-lg px-3 py-2 text-sm"
+                />
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -1692,8 +1648,12 @@ export function DeveloperDashboardPage() {
                 >
                   Cancel
                 </button>
-                <button type="submit" className="gold-button px-5 py-2 rounded-lg text-xs font-semibold">
-                  Submit Update for Review
+                <button
+                  type="submit"
+                  disabled={savingUpdate}
+                  className="gold-button px-5 py-2 rounded-lg text-xs font-semibold disabled:opacity-50"
+                >
+                  {savingUpdate ? 'Saving...' : 'Submit Update for Review'}
                 </button>
               </div>
             </form>

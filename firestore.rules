@@ -33,7 +33,7 @@ service cloud.firestore {
     }
 
     function isHttpsUrl(val) {
-      return isBoundedString(val, 12, 1024) && val.matches('^https://[^\\s]+$');
+      return isBoundedString(val, 12, 2048) && val.matches('^https://[^\\s]+$');
     }
 
     function isValidMediaUrl(val) {
@@ -41,7 +41,13 @@ service cloud.firestore {
     }
 
     function isBootstrappedAdmin() {
-      return isVerifiedUser() && request.auth.token.email == 'marufonrage8@gmail.com';
+      return isVerifiedUser()
+        && ('email' in request.auth.token)
+        && request.auth.token.email is string
+        && (
+          request.auth.token.email == 'marufonrage8@gmail.com'
+          || request.auth.token.email.lower() == 'marufonrage8@gmail.com'
+        );
     }
 
     function isAdmin() {
@@ -70,6 +76,7 @@ service cloud.firestore {
         isActiveDeveloper()
         && (
           !exists(/databases/$(database)/documents/developers/$(request.auth.uid))
+          || !('submissionRestricted' in get(/databases/$(database)/documents/developers/$(request.auth.uid)).data)
           || get(/databases/$(database)/documents/developers/$(request.auth.uid)).data.submissionRestricted == false
         )
       );
@@ -254,6 +261,14 @@ service cloud.firestore {
         && (!('featuredRank' in data) || data.featuredRank == null || (data.featuredRank is int && data.featuredRank >= 1 && data.featuredRank <= 100))
         && (!('adminNote' in data) || data.adminNote == null || isBoundedString(data.adminNote, 0, 600))
         && (!('rejectionReason' in data) || data.rejectionReason == null || isBoundedString(data.rejectionReason, 0, 600))
+        && (!('alternativeNames' in data) || (data.alternativeNames is list && data.alternativeNames.size() <= 30))
+        && (!('searchKeywords' in data) || (data.searchKeywords is list && data.searchKeywords.size() <= 50))
+        && (!('searchTokens' in data) || (data.searchTokens is list && data.searchTokens.size() <= 160))
+        && (!('previousStatus' in data) || data.previousStatus == null || data.previousStatus in ['draft', 'pending_review', 'changes_requested', 'published', 'rejected', 'suspended', 'archived'])
+        && (!('archivedAt' in data) || data.archivedAt == null || isBoundedString(data.archivedAt, 1, 64))
+        && (!('deletedAt' in data) || data.deletedAt == null || isBoundedString(data.deletedAt, 1, 64))
+        && (!('deletedBy' in data) || data.deletedBy == null || isBoundedString(data.deletedBy, 1, 128))
+        && (!('softDeleted' in data) || data.softDeleted is bool)
         && data.keys().hasOnly([
           'id', 'slug', 'packageName', 'name', 'shortDescription', 'fullDescription',
           'appType', 'categorySlug', 'tags', 'iconGlyph', 'iconAccent', 'iconUrl',
@@ -262,7 +277,8 @@ service cloud.firestore {
           'ageRating', 'sizeVerified', 'status', 'visible', 'pendingChanges',
           'rejectionReason', 'adminNote', 'featured', 'trending', 'featuredRank',
           'avgRating', 'ratingCount', 'clickCount', 'createdAt', 'updatedAt', 'publishedAt',
-          'scheduledPublishAt'
+          'scheduledPublishAt', 'alternativeNames', 'searchKeywords', 'searchTokens',
+          'previousStatus', 'archivedAt', 'deletedAt', 'deletedBy', 'softDeleted'
         ]);
     }
 
@@ -490,6 +506,7 @@ service cloud.firestore {
         && (!('featureFlags' in data) || (data.featureFlags is map && data.featureFlags.size() <= 16))
         && (!('homepageSections' in data) || (data.homepageSections is list && data.homepageSections.size() <= 16))
         && (!('appOfTheDay' in data) || (data.appOfTheDay is map && data.appOfTheDay.size() <= 6))
+        && (!('searchConfig' in data) || (data.searchConfig is map && data.searchConfig.size() <= 8))
         && data.keys().hasAll(['blockedDomains', 'submissionsOpen', 'announcementBanner'])
         && data.keys().hasOnly([
           'blockedDomains',
@@ -510,7 +527,8 @@ service cloud.firestore {
           'defaultReleaseNotifications',
           'featureFlags',
           'homepageSections',
-          'appOfTheDay'
+          'appOfTheDay',
+          'searchConfig'
         ]);
     }
 
@@ -937,7 +955,7 @@ service cloud.firestore {
               'appType', 'categorySlug', 'tags', 'iconGlyph', 'iconAccent', 'iconUrl',
               'heroImage', 'screenshots', 'developerName', 'currentVersion',
               'externalDownload', 'privacyPolicyUrl', 'permissionsSummary', 'ageRating',
-              'sizeVerified', 'status', 'visible', 'updatedAt'
+              'sizeVerified', 'status', 'visible', 'searchTokens', 'updatedAt'
             ])
           ) || (
             isApprovedDeveloper()

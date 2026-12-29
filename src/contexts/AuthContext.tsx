@@ -119,11 +119,21 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           const data = snap.data() as UserProfile;
           // Ensure verified bootstrapped admin retains admin role in UI state.
           if (fbUser.emailVerified && fbUser.email?.toLowerCase() === ADMIN_EMAIL && data.role !== 'admin') {
+            const safeDisplayName =
+              (data.displayName || fbUser.displayName || fbUser.email?.split('@')[0] || 'Admin')
+                .trim()
+                .slice(0, 80) || 'Admin';
+            const safeEmail = (data.email || fbUser.email || '').trim().slice(0, 160);
             const promoted: UserProfile = {
-              ...data,
+              uid: fbUser.uid,
+              displayName: safeDisplayName,
+              email: safeEmail,
               role: 'admin',
               developerStatus: 'approved',
               emailVerified: true,
+              ...(data.developerProfile ? { developerProfile: data.developerProfile } : {}),
+              ...(data.privacySettings ? { privacySettings: data.privacySettings } : {}),
+              createdAt: data.createdAt || new Date().toISOString(),
               updatedAt: new Date().toISOString(),
             };
             await setDoc(ref, promoted);
@@ -135,10 +145,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           const now = new Date().toISOString();
           const isBootAdmin =
             fbUser.emailVerified && fbUser.email?.toLowerCase() === ADMIN_EMAIL;
+          const safeDisplayName =
+            (fbUser.displayName || fbUser.email?.split('@')[0] || 'Member').trim().slice(0, 80) ||
+            'Member';
+          const safeEmail = (fbUser.email || '').trim().slice(0, 160);
           const profile: UserProfile = {
             uid: fbUser.uid,
-            displayName: fbUser.displayName || fbUser.email?.split('@')[0] || 'Member',
-            email: fbUser.email || '',
+            displayName: safeDisplayName,
+            email: safeEmail,
             role: isBootAdmin ? 'admin' : 'user',
             developerStatus: isBootAdmin ? 'approved' : 'none',
             emailVerified: fbUser.emailVerified,
@@ -252,8 +266,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const signUp = useCallback(async (name: string, email: string, password: string) => {
-    const cleanName = name.trim();
-    const cleanEmail = email.trim().toLowerCase();
+    const cleanName = name.trim().slice(0, 80);
+    const cleanEmail = email.trim().toLowerCase().slice(0, 160);
     if (cleanName.length < 2) {
       return { ok: false, error: 'Enter your full name (at least 2 characters).' };
     }

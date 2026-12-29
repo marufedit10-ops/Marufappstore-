@@ -1,12 +1,14 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  detectDownloadHost,
   evaluateDownloadLinkPolicy,
   toSafeHref,
   toSafeInternalPath,
   toSafeMailto,
   validateExternalUrl,
   validateImageUrl,
+  validateUniversalDownloadUrl,
 } from './urlValidator';
 import {
   classifyAuditAction,
@@ -104,6 +106,64 @@ describe('urlValidator security checks', () => {
     assert.equal(toSafeMailto('bad@evil.com?bcc=victim@x.com'), undefined);
     assert.equal(toSafeInternalPath('//evil.com'), undefined);
     assert.equal(toSafeInternalPath('/apps/demo'), '/apps/demo');
+  });
+
+  it('validates universal HTTPS download providers while preserving query parameters/tokens', () => {
+    const cases = [
+      { url: 'https://www.mediafire.com/file/abc123def/app_v1.apk/file?dkey=tokenXYZ&r=99', provider: 'mediafire', sourceType: 'authorized_mirror' },
+      { url: 'https://t.me/my_studio_channel/42', provider: 'telegram', sourceType: 'other_authorized' },
+      { url: 'https://github.com/org/repo/releases/download/v2.0/app.apk?token=ABC_123', provider: 'github', sourceType: 'github_release' },
+      { url: 'https://drive.google.com/uc?export=download&id=1AbCdEfGhIjK&confirm=t', provider: 'google_drive', sourceType: 'authorized_mirror' },
+      { url: 'https://www.dropbox.com/scl/fi/xyz/app.apk?rlkey=secret123&dl=1', provider: 'dropbox', sourceType: 'authorized_mirror' },
+      { url: 'https://mega.nz/file/AbC123#keyXYZ', provider: 'mega', sourceType: 'authorized_mirror' },
+      { url: 'https://cdn.example.com/builds/release-1.0.apk?sig=deadbeef&exp=9999999', provider: 'direct_apk', sourceType: 'official_site' },
+    ];
+    for (const c of cases) {
+      const res = validateUniversalDownloadUrl(c.url);
+      assert.equal(res.valid, true, `Expected valid URL for ${c.url}: ${res.error}`);
+      assert.equal(res.normalizedUrl, c.url, 'Exact query parameters and tokens must be preserved');
+      assert.equal(res.detected?.providerId, c.provider);
+      assert.equal(res.detected?.sourceType, c.sourceType);
+      assert.equal(detectDownloadHost(c.url)?.providerId, c.provider);
+    }
+
+    // Block dangerous schemes and cross-host open redirects
+    for (const bad of [
+      'javascript:alert(1)',
+      'data:text/html,<script>alert(1)</script>',
+      'vbscript:msgbox(1)',
+      'file:///etc/passwd',
+      'intent://scan/#Intent;scheme=zxing;end',
+      'http://www.mediafire.com/file/abc/app.apk',
+      'https://safe.example.com/get?redirect=https://evil.example.org/payload.apk',
+    ]) {
+      const res = validateUniversalDownloadUrl(bad);
+      assert.equal(res.valid, false, `Expected blocked URL for ${bad}`);
+    }
+
+    // Normalizes uppercase HTTPS:// scheme prefix without altering query token casing
+    const upper = validateUniversalDownloadUrl(
+      'HTTPS://www.mediafire.com/file/AbCd/app.apk?dkey=KeepCaseXYZ',
+    );
+    assert.equal(upper.valid, true);
+    assert.equal(
+      upper.normalizedUrl,
+      'https://www.mediafire.com/file/AbCd/app.apk?dkey=KeepCaseXYZ',
+    );
+
+    // Accepts signed HTTPS URLs between 1025 and 2048 chars and rejects > 2048 chars
+    const longToken = 'a'.repeat(1200);
+    const longUrl = `https://cdn.example.com/builds/app.apk?sig=${longToken}`;
+    assert.equal(validateUniversalDownloadUrl(longUrl).valid, true);
+    const tooLongUrl = `https://cdn.example.com/builds/app.apk?sig=${'a'.repeat(2100)}`;
+    assert.equal(validateUniversalDownloadUrl(tooLongUrl).valid, false);
+
+    // Clamps unusually long subdomain sourceLabel to match Firestore rules (<= 120 chars)
+    const longSubUrl = `https://${'sub.'.repeat(35)}example.com/app.apk`;
+    const longSubDetected = detectDownloadHost(longSubUrl);
+    assert.ok(longSubDetected);
+    assert.ok(longSubDetected.sourceLabel.length <= 120);
+    assert.ok(longSubDetected.hostDomain.length <= 200);
   });
 });
 

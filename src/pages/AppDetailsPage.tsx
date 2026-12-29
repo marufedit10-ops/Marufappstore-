@@ -367,8 +367,8 @@ export function AppDetailsPage() {
         </Link>
 
         <div className="flex items-center justify-between gap-3 px-1">
-          <p className="text-[11px] text-[#74747F] truncate">
-            Direct external link on <span className="text-[#A8A8B3]">{app.externalDownload.hostDomain}</span>
+          <p className="text-[11px] text-[#74747F]">
+            You are being redirected to an external download provider.
           </p>
           <button
             type="button"
@@ -376,7 +376,7 @@ export function AppDetailsPage() {
             onClick={() => setSourceExpanded((prev) => !prev)}
             className="inline-flex items-center gap-1 text-[11px] font-medium text-[#F4CF6A] hover:underline whitespace-nowrap shrink-0"
           >
-            <span>Source info</span>
+            <span>Release info</span>
             {sourceExpanded ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
           </button>
         </div>
@@ -386,14 +386,14 @@ export function AppDetailsPage() {
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="font-semibold text-[#F4CF6A] inline-flex items-center gap-1.5">
                 <ExternalLink className="w-3.5 h-3.5" />
-                <span>{app.externalDownload.sourceLabel}</span>
+                <span>External Download</span>
               </span>
               <span className="text-[#A8A8B3]">
                 Last checked {formatDate(app.externalDownload.lastVerifiedAt)}
               </span>
             </div>
             <p className="text-[#A8A8B3] leading-relaxed">
-              {app.externalDownload.authorizationNote}
+              This listing links directly to an external HTTPS download provider chosen by the publisher. Files are not hosted on MARUF APP STORE.
             </p>
             <dl className="grid grid-cols-2 sm:grid-cols-3 gap-3 pt-2 border-t border-white/[0.08]">
               <div>

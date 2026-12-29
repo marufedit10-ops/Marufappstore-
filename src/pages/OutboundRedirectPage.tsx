@@ -147,7 +147,7 @@ export function OutboundRedirectPage() {
               goldAccent
             />
             <div className="min-w-0">
-              <p className="text-[11px] sm:text-xs font-medium text-[#F4CF6A]">External Download Confirmation</p>
+              <p className="text-[11px] sm:text-xs font-medium text-[#F4CF6A]">External Download</p>
               <h1 className="text-lg sm:text-2xl font-semibold text-[#F7F7FA] truncate">{app.name}</h1>
               <p className="text-[11px] sm:text-xs text-[#A8A8B3] font-mono">
                 v{app.currentVersion.versionName}
@@ -250,7 +250,7 @@ export function OutboundRedirectPage() {
           )}
 
           <p className="text-xs text-[#A8A8B3] leading-relaxed">
-            {app.externalDownload.authorizationNote}
+            You are being redirected to an external download provider. Query parameters and download tokens supplied by the publisher are preserved unchanged.
           </p>
 
           {app.currentVersion.sha256 && (
@@ -299,7 +299,7 @@ export function OutboundRedirectPage() {
                   </>
                 ) : (
                   <>
-                    <span>{clicked ? 'Open Source Again' : 'Continue to External Source'}</span>
+                    <span>{clicked ? 'Open Download Again' : 'Continue to Download'}</span>
                     <ExternalLink className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
                   </>
                 )}

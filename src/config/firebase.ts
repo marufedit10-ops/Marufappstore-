@@ -39,7 +39,13 @@ const recaptchaSiteKey =
   (import.meta.env?.VITE_RECAPTCHA_SITE_KEY as string | undefined)?.trim() || '';
 
 let appCheckInstance: AppCheck | null = null;
-if (typeof window !== 'undefined' && recaptchaSiteKey) {
+const isLoopbackHost =
+  typeof window !== 'undefined' &&
+  (window.location.hostname === 'localhost' ||
+    window.location.hostname === '127.0.0.1' ||
+    window.location.hostname === '[::1]');
+
+if (typeof window !== 'undefined' && recaptchaSiteKey && !isLoopbackHost) {
   try {
     appCheckInstance = initializeAppCheck(appInstance, {
       provider: new ReCaptchaV3Provider(recaptchaSiteKey),
@@ -67,6 +73,7 @@ export interface FirestoreErrorInfo {
   error: string;
   operationType: OperationType;
   path: string | null;
+  diagnostic?: string;
   authInfo: {
     userId?: string | null;
     emailVerified?: boolean | null;
@@ -80,6 +87,7 @@ export function handleFirestoreError(
   error: unknown,
   operationType: OperationType,
   path: string | null,
+  diagnostic?: string,
 ): never {
   const currentUser = firebaseAuth.currentUser;
   const errInfo: FirestoreErrorInfo = {
@@ -94,6 +102,7 @@ export function handleFirestoreError(
     },
     operationType,
     path,
+    ...(diagnostic ? { diagnostic } : {}),
   };
   console.error('Firestore Error:', JSON.stringify(errInfo));
   throw new Error(JSON.stringify(errInfo));

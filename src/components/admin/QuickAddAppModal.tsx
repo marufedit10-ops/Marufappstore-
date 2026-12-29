@@ -1,7 +1,7 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { X, PlusCircle, Save } from 'lucide-react';
 import { CATEGORIES } from '../../config/brand';
-import type { AppListing, ExternalSourceType } from '../../types/app';
+import type { AppListing } from '../../types/app';
 import type { SubmitAppInput, UpdateAppAdminInput } from '../../contexts/StoreContext';
 import { useToast } from '../../contexts/ToastContext';
 
@@ -9,8 +9,8 @@ interface QuickAddAppModalProps {
   open: boolean;
   editingApp?: AppListing | null;
   onClose: () => void;
-  onCreate: (input: SubmitAppInput) => { ok: boolean; error?: string };
-  onUpdate: (appId: string, input: UpdateAppAdminInput) => { ok: boolean; error?: string };
+  onCreate: (input: SubmitAppInput) => Promise<{ ok: boolean; error?: string }>;
+  onUpdate: (appId: string, input: UpdateAppAdminInput) => Promise<{ ok: boolean; error?: string }>;
 }
 
 export function QuickAddAppModal({
@@ -41,11 +41,9 @@ export function QuickAddAppModal({
   const [screenshotsRaw, setScreenshotsRaw] = useState('');
   const [externalUrl, setExternalUrl] = useState('');
   const [privacyPolicyUrl, setPrivacyPolicyUrl] = useState('');
-  const [sourceLabel, setSourceLabel] = useState('Official Releases');
-  const [sourceType, setSourceType] = useState<ExternalSourceType>('official_site');
-  const [authorizationNote, setAuthorizationNote] = useState(
-    'Verified official HTTPS release page approved by MARUF admin.',
-  );
+  const [alternativeNamesRaw, setAlternativeNamesRaw] = useState('');
+  const [searchKeywordsRaw, setSearchKeywordsRaw] = useState('');
+  const [saving, setSaving] = useState(false);
 
   useEffect(() => {
     if (!open) return;
@@ -68,9 +66,8 @@ export function QuickAddAppModal({
       setScreenshotsRaw(editingApp.screenshots.join('\n'));
       setExternalUrl(editingApp.externalDownload.url);
       setPrivacyPolicyUrl(editingApp.privacyPolicyUrl || '');
-      setSourceLabel(editingApp.externalDownload.sourceLabel);
-      setSourceType(editingApp.externalDownload.sourceType);
-      setAuthorizationNote(editingApp.externalDownload.authorizationNote);
+      setAlternativeNamesRaw((editingApp.alternativeNames || []).join(', '));
+      setSearchKeywordsRaw((editingApp.searchKeywords || []).join(', '));
     } else {
       setName('');
       setPackageName('');
@@ -90,10 +87,10 @@ export function QuickAddAppModal({
       setScreenshotsRaw('');
       setExternalUrl('');
       setPrivacyPolicyUrl('');
-      setSourceLabel('Official Releases');
-      setSourceType('official_site');
-      setAuthorizationNote('Verified official HTTPS release page approved by MARUF admin.');
+      setAlternativeNamesRaw('');
+      setSearchKeywordsRaw('');
     }
+    setSaving(false);
   }, [open, editingApp]);
 
   useEffect(() => {
@@ -107,76 +104,89 @@ export function QuickAddAppModal({
 
   if (!open) return null;
 
-  const handleSubmit = (e: FormEvent) => {
+  const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
-    const screenshots = screenshotsRaw
-      .split(/[\n,]+/)
-      .map((s) => s.trim())
-      .filter(Boolean);
+    if (saving) return;
+    setSaving(true);
+    try {
+      const screenshots = screenshotsRaw
+        .split(/[\n,]+/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+      const alternativeNames = alternativeNamesRaw
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean);
+      const searchKeywords = searchKeywordsRaw
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean);
 
-    if (isEditing && editingApp) {
-      const res = onUpdate(editingApp.id, {
+      if (isEditing && editingApp) {
+        const res = await onUpdate(editingApp.id, {
+          name,
+          shortDescription,
+          fullDescription,
+          categorySlug,
+          appType,
+          iconUrl,
+          heroImage,
+          screenshots,
+          externalUrl,
+          privacyPolicyUrl: privacyPolicyUrl.trim() || undefined,
+          versionName,
+          versionCode: Number(versionCode) || 1,
+          fileSizeLabel,
+          minAndroid,
+          changelog,
+          ageRating,
+          sizeVerified,
+          alternativeNames,
+          searchKeywords,
+        });
+        if (!res.ok) {
+          notify(res.error || 'Could not update listing.', 'error');
+          return;
+        }
+        notify(`Updated ${name.trim()}.`, 'success');
+        onClose();
+        return;
+      }
+
+      const res = await onCreate({
         name,
+        packageName,
         shortDescription,
         fullDescription,
         categorySlug,
         appType,
+        tags: Array.from(new Set([categorySlug, appType, ...searchKeywords])).slice(0, 6),
+        iconGlyph: 'layers',
         iconUrl,
         heroImage,
-        screenshots,
-        externalUrl,
-        privacyPolicyUrl: privacyPolicyUrl.trim() || undefined,
-        sourceLabel,
-        sourceType,
         versionName,
         versionCode: Number(versionCode) || 1,
         fileSizeLabel,
+        sizeVerified,
+        ageRating,
         minAndroid,
         changelog,
-        ageRating,
-        sizeVerified,
+        externalUrl,
+        privacyPolicyUrl: privacyPolicyUrl.trim() || undefined,
+        permissionsSummary: ['See publisher page for permissions'],
+        screenshots,
+        alternativeNames,
+        searchKeywords,
       });
       if (!res.ok) {
-        notify(res.error || 'Could not update listing.', 'error');
+        notify(res.error || 'Could not publish listing.', 'error');
         return;
       }
-      notify(`Updated ${name.trim()}.`, 'success');
+      notify(`Published ${name.trim()} to catalog.`, 'success');
       onClose();
-      return;
+    } finally {
+      setSaving(false);
     }
-
-    const res = onCreate({
-      name,
-      packageName,
-      shortDescription,
-      fullDescription,
-      categorySlug,
-      appType,
-      tags: [categorySlug, appType],
-      iconGlyph: 'layers',
-      iconUrl,
-      heroImage,
-      versionName,
-      versionCode: Number(versionCode) || 1,
-      fileSizeLabel,
-      sizeVerified,
-      ageRating,
-      minAndroid,
-      changelog,
-      externalUrl,
-      privacyPolicyUrl: privacyPolicyUrl.trim() || undefined,
-      sourceLabel,
-      sourceType,
-      authorizationNote,
-      permissionsSummary: ['See publisher page for permissions'],
-      screenshots,
-    });
-    if (!res.ok) {
-      notify(res.error || 'Could not publish listing.', 'error');
-      return;
-    }
-    notify(`Published ${name.trim()} to catalog.`, 'success');
-    onClose();
   };
 
   return (
@@ -379,38 +389,22 @@ export function QuickAddAppModal({
             </div>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-            <div className="space-y-1">
-              <label htmlFor="admin-app-url" className="text-xs font-medium text-[#F4CF6A]">
-                External HTTPS Download URL
-              </label>
-              <input
-                id="admin-app-url"
-                type="url"
-                required
-                value={externalUrl}
-                onChange={(e) => setExternalUrl(e.target.value)}
-                placeholder="https://github.com/org/repo/releases"
-                className="glass-input w-full rounded-xl px-3.5 py-2.5 text-xs font-mono"
-              />
-            </div>
-
-            <div className="space-y-1">
-              <label htmlFor="admin-app-srctype" className="text-xs font-medium text-[#A8A8B3]">
-                Source Type
-              </label>
-              <select
-                id="admin-app-srctype"
-                value={sourceType}
-                onChange={(e) => setSourceType(e.target.value as ExternalSourceType)}
-                className="glass-input w-full rounded-xl px-3 py-2.5 text-xs"
-              >
-                <option value="official_site" className="bg-[#121216]">Official Website</option>
-                <option value="github_release" className="bg-[#121216]">GitHub Release</option>
-                <option value="authorized_mirror" className="bg-[#121216]">Authorized Mirror</option>
-                <option value="other_authorized" className="bg-[#121216]">Other Authorized Page</option>
-              </select>
-            </div>
+          <div className="space-y-1">
+            <label htmlFor="admin-app-url" className="text-xs font-medium text-[#F4CF6A]">
+              Download URL *
+            </label>
+            <input
+              id="admin-app-url"
+              type="url"
+              required
+              value={externalUrl}
+              onChange={(e) => setExternalUrl(e.target.value)}
+              placeholder="https://example.com/app.apk or supported HTTPS link"
+              className="glass-input w-full rounded-xl px-3.5 py-2.5 text-xs font-mono"
+            />
+            <p className="text-[11px] text-[#74747F]">
+              Supports direct HTTPS APK URLs, GitHub Releases, MediaFire, Telegram, Google Drive, Dropbox, and MEGA.
+            </p>
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
@@ -471,19 +465,34 @@ export function QuickAddAppModal({
             />
           </div>
 
-          {!isEditing && (
-            <div className="space-y-1">
-              <label htmlFor="admin-app-authnote" className="text-xs font-medium text-[#A8A8B3]">
-                Authorization Note
-              </label>
-              <input
-                id="admin-app-authnote"
-                type="text"
-                required
-                value={authorizationNote}
-                onChange={(e) => setAuthorizationNote(e.target.value)}
-                className="glass-input w-full rounded-xl px-3.5 py-2 text-xs"
-              />
+          {isEditing && (
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+              <div className="space-y-1">
+                <label htmlFor="admin-app-altnames" className="text-xs font-medium text-[#A8A8B3]">
+                  Alternative Search Names (comma-separated)
+                </label>
+                <input
+                  id="admin-app-altnames"
+                  type="text"
+                  value={alternativeNamesRaw}
+                  onChange={(e) => setAlternativeNamesRaw(e.target.value)}
+                  placeholder="e.g. BS Tournament, Khelo BD"
+                  className="glass-input w-full rounded-xl px-3.5 py-2 text-xs"
+                />
+              </div>
+              <div className="space-y-1">
+                <label htmlFor="admin-app-keywords" className="text-xs font-medium text-[#A8A8B3]">
+                  Search Keywords (comma-separated)
+                </label>
+                <input
+                  id="admin-app-keywords"
+                  type="text"
+                  value={searchKeywordsRaw}
+                  onChange={(e) => setSearchKeywordsRaw(e.target.value)}
+                  placeholder="e.g. esports, battle game, tournament"
+                  className="glass-input w-full rounded-xl px-3.5 py-2 text-xs"
+                />
+              </div>
             </div>
           )}
 
@@ -507,10 +516,11 @@ export function QuickAddAppModal({
             </button>
             <button
               type="submit"
-              className="gold-button px-5 py-2.5 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5"
+              disabled={saving}
+              className="gold-button px-5 py-2.5 rounded-xl text-xs font-semibold disabled:opacity-50 inline-flex items-center gap-1.5"
             >
               {isEditing ? <Save className="w-3.5 h-3.5" /> : <PlusCircle className="w-3.5 h-3.5" />}
-              <span>{isEditing ? 'Save Changes' : 'Publish App'}</span>
+              <span>{saving ? 'Saving...' : isEditing ? 'Save Changes' : 'Publish App'}</span>
             </button>
           </div>
         </form>
