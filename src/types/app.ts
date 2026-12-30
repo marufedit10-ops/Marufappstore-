@@ -36,6 +36,19 @@ export interface AppVersionInfo {
 }
 
 export interface PendingAppChanges {
+  name?: string;
+  packageName?: string;
+  appType?: 'app' | 'game';
+  categorySlug?: string;
+  iconGlyph?: string;
+  tags?: string[];
+  permissionsSummary?: string[];
+  minAndroid?: string;
+  ageRating?: string;
+  sizeVerified?: boolean;
+  authorizationNote?: string;
+  alternativeNames?: string[];
+  searchKeywords?: string[];
   externalDownloadUrl?: string;
   hostDomain?: string;
   sourceLabel?: string;

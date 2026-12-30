@@ -109,16 +109,41 @@ export function handleFirestoreError(
 }
 
 let connectionChecked = false;
+const CONNECTION_CHECK_KEY = 'maruf_fb_conn_checked_v1';
 
 export async function testFirestoreConnection(): Promise<void> {
   if (connectionChecked) return;
   connectionChecked = true;
+  if (typeof window !== 'undefined') {
+    try {
+      if (window.sessionStorage.getItem(CONNECTION_CHECK_KEY) === '1') {
+        return;
+      }
+    } catch {
+      // ignore storage errors
+    }
+  }
   try {
     await getDocFromServer(doc(firebaseDb, 'test', 'connection'));
+    if (typeof window !== 'undefined') {
+      try {
+        window.sessionStorage.setItem(CONNECTION_CHECK_KEY, '1');
+      } catch {
+        // ignore
+      }
+    }
   } catch (error) {
     if (error instanceof Error && error.message.includes('the client is offline')) {
       console.error('Please check your Firebase configuration for project:', firebaseProjectId);
+      return;
     }
     // Permission-denied on the non-public test doc confirms the server is reachable.
+    if (typeof window !== 'undefined') {
+      try {
+        window.sessionStorage.setItem(CONNECTION_CHECK_KEY, '1');
+      } catch {
+        // ignore
+      }
+    }
   }
 }

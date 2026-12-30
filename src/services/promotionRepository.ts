@@ -35,12 +35,14 @@ import type {
   PromotionPlacementConfig,
   PromotionSettings,
 } from '../types/promotion';
+import { chunkItems } from '../utils/quotaOptimizer';
 import {
   DEFAULT_PROMOTION_PLACEMENTS,
   DEFAULT_PROMOTION_SETTINGS,
 } from '../utils/promotionEngine';
 
-const PROMO_CACHE_TTL_MS = 3 * 60 * 1000;
+const PROMO_CACHE_TTL_MS = 20 * 60 * 1000;
+const PROMO_LIVE_CAMPAIGNS_TTL_MS = 3 * 60 * 1000;
 
 function stripUndefined<T extends Record<string, unknown>>(obj: T): T {
   const out: Record<string, unknown> = {};
@@ -226,7 +228,7 @@ export const promotionRepo = {
     const path = 'promotion_campaigns';
     return fetchWithPublicCache(
       'promo_campaigns_live_v1',
-      60 * 1000,
+      PROMO_LIVE_CAMPAIGNS_TTL_MS,
       async () => {
         const started = performance.now();
         try {
@@ -249,26 +251,32 @@ export const promotionRepo = {
 
   async fetchDeveloperCampaigns(uid: string): Promise<PromotionCampaign[]> {
     const path = 'promotion_campaigns';
+    const started = performance.now();
     try {
       const q = query(collection(firebaseDb, path), where('developerId', '==', uid), limit(60));
       const snap = await getDocs(q);
+      recordFirebaseRead(path, snap.size, performance.now() - started);
       return snap.docs
         .map((d) => ({ id: d.id, ...(d.data() as Omit<PromotionCampaign, 'id'>) }))
         .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
     } catch (error) {
+      recordFirebaseError(path, 'list_dev', error);
       handleFirestoreError(error, OperationType.LIST, path);
     }
   },
 
   async fetchDeveloperPayments(uid: string): Promise<PromotionPayment[]> {
     const path = 'promotion_payments';
+    const started = performance.now();
     try {
       const q = query(collection(firebaseDb, path), where('developerId', '==', uid), limit(60));
       const snap = await getDocs(q);
+      recordFirebaseRead(path, snap.size, performance.now() - started);
       return snap.docs
         .map((d) => ({ id: d.id, ...(d.data() as Omit<PromotionPayment, 'id'>) }))
         .sort((a, b) => new Date(b.submittedAt).getTime() - new Date(a.submittedAt).getTime());
     } catch (error) {
+      recordFirebaseError(path, 'list_dev', error);
       handleFirestoreError(error, OperationType.LIST, path);
     }
   },
@@ -282,6 +290,7 @@ export const promotionRepo = {
     payments: PromotionPayment[];
     events: PromotionEvent[];
   }> {
+    const started = performance.now();
     try {
       const safeOrderedQuery = async (colName: string, field: string, maxDocs: number) => {
         try {
@@ -300,6 +309,15 @@ export const promotionRepo = {
         safeOrderedQuery('promotion_payments', 'submittedAt', 150),
         safeOrderedQuery('promotion_events', 'createdAt', 120),
       ]);
+
+      const elapsed = performance.now() - started;
+      recordFirebaseRead('promotion_packages', pkgSnap.size, elapsed);
+      recordFirebaseRead('promotion_placements', placeSnap.size, elapsed);
+      recordFirebaseRead('promotion_settings', setSnap.exists() ? 1 : 0, elapsed);
+      recordFirebaseRead('payment_methods', methodSnap.size, elapsed);
+      recordFirebaseRead('promotion_campaigns', campSnap.size, elapsed);
+      recordFirebaseRead('promotion_payments', paySnap.size, elapsed);
+      recordFirebaseRead('promotion_events', evtSnap.size, elapsed);
 
       const byId = new Map<string, PromotionPlacementConfig>();
       for (const d of placeSnap.docs) byId.set(d.id, d.data() as PromotionPlacementConfig);
@@ -329,6 +347,7 @@ export const promotionRepo = {
           .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()),
       };
     } catch (error) {
+      recordFirebaseError('admin-promotions', 'list', error);
       handleFirestoreError(error, OperationType.LIST, 'admin-promotions');
     }
   },
@@ -440,11 +459,38 @@ export const promotionRepo = {
     }
   },
 
+  async batchUpdateCampaignStatuses(
+    updates: Array<{ id: string; status: PromotionCampaignStatus; updatedAt: string }>,
+  ): Promise<void> {
+    if (updates.length === 0) return;
+    const started = performance.now();
+    try {
+      for (const group of chunkItems(updates, 400)) {
+        const batch = writeBatch(firebaseDb);
+        for (const item of group) {
+          batch.update(doc(firebaseDb, 'promotion_campaigns', item.id), {
+            status: item.status,
+            updatedAt: item.updatedAt,
+          });
+        }
+        await batch.commit();
+      }
+      recordFirebaseWrite('promotion_campaigns', performance.now() - started);
+      invalidatePublicCache('promo_campaigns_live');
+    } catch (error) {
+      recordFirebaseError('promotion_campaigns', 'batch_update', error);
+      throw error;
+    }
+  },
+
   async savePayment(payment: PromotionPayment): Promise<void> {
     const path = `promotion_payments/${payment.id}`;
+    const started = performance.now();
     try {
       await setDoc(doc(firebaseDb, 'promotion_payments', payment.id), stripUndefined({ ...payment }));
+      recordFirebaseWrite('promotion_payments', performance.now() - started);
     } catch (error) {
+      recordFirebaseError('promotion_payments', 'write', error);
       handleFirestoreError(error, OperationType.WRITE, path);
     }
   },
@@ -486,9 +532,12 @@ export const promotionRepo = {
     fields: Partial<PromotionPayment>,
   ): Promise<void> {
     const path = `promotion_payments/${paymentId}`;
+    const started = performance.now();
     try {
       await updateDoc(doc(firebaseDb, 'promotion_payments', paymentId), stripUndefined({ ...fields }));
+      recordFirebaseWrite('promotion_payments', performance.now() - started);
     } catch (error) {
+      recordFirebaseError('promotion_payments', 'update', error);
       handleFirestoreError(error, OperationType.UPDATE, path);
     }
   },
@@ -496,6 +545,7 @@ export const promotionRepo = {
   async recordPromotionEventAndCounter(event: PromotionEvent): Promise<void> {
     const eventPath = `promotion_events/${event.id}`;
     const campPath = `promotion_campaigns/${event.campaignId}`;
+    const started = performance.now();
     try {
       const counterUpdate: Record<string, unknown> =
         event.eventType === 'impression'
@@ -512,6 +562,7 @@ export const promotionRepo = {
       batch.set(doc(firebaseDb, 'promotion_events', event.id), stripUndefined({ ...event }));
       batch.update(doc(firebaseDb, 'promotion_campaigns', event.campaignId), counterUpdate);
       await batch.commit();
+      recordFirebaseWrite('promotion_events', performance.now() - started);
     } catch {
       // Fail gracefully on storefront analytics without crashing visitor browsing
       void eventPath;

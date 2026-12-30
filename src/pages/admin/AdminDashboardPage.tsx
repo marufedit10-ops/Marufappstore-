@@ -42,6 +42,7 @@ import {
   UserCheck,
   X,
   Archive,
+  Sparkles,
 } from 'lucide-react';
 import { CATEGORIES } from '../../config/brand';
 import { useAuth } from '../../contexts/AuthContext';
@@ -49,12 +50,13 @@ import { useStore } from '../../contexts/StoreContext';
 import { usePromotions } from '../../contexts/PromotionContext';
 import { useTheme } from '../../contexts/ThemeContext';
 import { useToast } from '../../contexts/ToastContext';
+import { firestoreRepo } from '../../services/storeRepository';
+import type { AppListing } from '../../types/app';
 import {
   isFirebaseConfigured,
   firebaseProjectId,
   firestoreDatabaseId,
 } from '../../config/firebase';
-import type { AppListing } from '../../types/app';
 import { formatCount, formatDate, formatRelativeDate } from '../../utils/catalog';
 import { toSafeHref } from '../../utils/urlValidator';
 import {
@@ -78,6 +80,8 @@ export function AdminDashboardPage() {
   const { theme, toggleTheme } = useTheme();
   const {
     loadingData,
+    loadingAdminData,
+    ensureAdminDataLoaded,
     users,
     developers,
     appSubmissions,
@@ -121,6 +125,9 @@ export function AdminDashboardPage() {
     updateSettings,
   } = useStore();
   const {
+    loadingPromotions,
+    ensureAdminPromotionsLoaded,
+    refreshPromotions,
     campaigns: promoCampaigns,
     payments: promoPayments,
     paymentMethods,
@@ -135,6 +142,7 @@ export function AdminDashboardPage() {
   // Quick Add / Edit App Modal state
   const [appModalOpen, setAppModalOpen] = useState(false);
   const [editingApp, setEditingApp] = useState<AppListing | null>(null);
+  const [testingTemp, setTestingTemp] = useState(false);
 
   // Sub-filters & inline drafts
   const [userRoleFilter, setUserRoleFilter] = useState<'all' | 'admin' | 'developer' | 'user'>('all');
@@ -203,6 +211,13 @@ export function AdminDashboardPage() {
     settings.enablePersonalizedRecommendations,
     settings.defaultReleaseNotifications,
   ]);
+
+  useEffect(() => {
+    if (authReady && user?.role === 'admin') {
+      void ensureAdminDataLoaded();
+      void ensureAdminPromotionsLoaded();
+    }
+  }, [authReady, user?.role, ensureAdminDataLoaded, ensureAdminPromotionsLoaded]);
 
   useEffect(() => {
     if (section === 'reviews' && user?.role === 'admin') {
@@ -489,7 +504,7 @@ export function AdminDashboardPage() {
               onClick={async () => {
                 setRefreshing(true);
                 try {
-                  await refreshAll();
+                  await Promise.all([refreshAll(), refreshPromotions()]);
                   notify('Synced latest Firestore data.', 'success');
                 } finally {
                   setRefreshing(false);
@@ -499,7 +514,13 @@ export function AdminDashboardPage() {
               title="Sync Firestore"
               className="w-9 h-9 rounded-full border border-white/12 bg-white/[0.04] flex items-center justify-center text-[#A8A8B3] hover:text-[#F4CF6A] transition-colors"
             >
-              <RefreshCw className={`w-4 h-4 ${refreshing || loadingData ? 'animate-spin' : ''}`} />
+              <RefreshCw
+                className={`w-4 h-4 ${
+                  refreshing || loadingData || loadingAdminData || loadingPromotions
+                    ? 'animate-spin'
+                    : ''
+                }`}
+              />
             </button>
 
             <button
@@ -614,6 +635,74 @@ export function AdminDashboardPage() {
                       <span>{seeding ? 'Seeding...' : 'Seed Catalog'}</span>
                     </button>
                   )}
+
+                  <button
+                    type="button"
+                    disabled={testingTemp}
+                    onClick={async () => {
+                      setTestingTemp(true);
+                      try {
+                        const now = new Date().toISOString();
+                        const testId = `app-temp-${Date.now()}`;
+                        const tempApp: AppListing = {
+                          id: testId,
+                          slug: `temp-test-${Date.now().toString(36)}`,
+                          packageName: `com.maruf.temptest.${Date.now()}`,
+                          name: `Temp Test App (${new Date().toLocaleTimeString()})`,
+                          shortDescription: 'Temporary test app created to verify Firestore write permissions.',
+                          fullDescription: 'Detailed overview of temporary test app for verifying rules.',
+                          categorySlug: 'tools',
+                          appType: 'app',
+                          tags: ['tools', 'test'],
+                          iconGlyph: 'layers',
+                          developerId: user.uid,
+                          developerName: user.displayName || 'Admin',
+                          developerVerified: true,
+                          screenshots: [],
+                          permissionsSummary: ['See publisher page for permissions'],
+                          currentVersion: {
+                            versionName: '1.0.0',
+                            versionCode: 100,
+                            releasedAt: now,
+                            fileSizeLabel: '12 MB',
+                            minAndroid: 'Android 8+',
+                            changelog: 'Temp test release.',
+                          },
+                          externalDownload: {
+                            url: 'https://github.com/maruf/test-app/releases/download/v1.0/app.apk',
+                            hostDomain: 'github.com',
+                            sourceLabel: 'GitHub Releases',
+                            sourceType: 'github_release',
+                            authorizationNote: 'Official signed release APK provided by publisher.',
+                            linkHealth: 'ok',
+                            lastVerifiedAt: now,
+                          },
+                          visible: true,
+                          status: 'published',
+                          featured: false,
+                          trending: false,
+                          featuredRank: null,
+                          avgRating: 5,
+                          ratingCount: 1,
+                          clickCount: 0,
+                          createdAt: now,
+                          updatedAt: now,
+                          publishedAt: now,
+                        };
+                        await firestoreRepo.saveApp(tempApp);
+                        await refreshAll();
+                        notify(`Temporary test app (${testId}) published successfully to Firestore!`, 'success');
+                      } catch (err) {
+                        notify(err instanceof Error ? err.message : 'Temp app write failed.', 'error');
+                      } finally {
+                        setTestingTemp(false);
+                      }
+                    }}
+                    className="gold-outline-button px-3.5 py-2 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 disabled:opacity-50"
+                  >
+                    <Sparkles className="w-3.5 h-3.5 text-[#F4CF6A]" />
+                    <span>{testingTemp ? 'Testing...' : 'Test Temp App'}</span>
+                  </button>
 
                   <button
                     type="button"

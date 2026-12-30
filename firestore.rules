@@ -25,7 +25,7 @@ service cloud.firestore {
     }
 
     function isValidId(id) {
-      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_-]+$');
     }
 
     function isBoundedString(val, minLen, maxLen) {
@@ -33,11 +33,18 @@ service cloud.firestore {
     }
 
     function isHttpsUrl(val) {
-      return isBoundedString(val, 12, 2048) && val.matches('^https://[^\\s]+$');
+      return isBoundedString(val, 10, 2048) && val.matches('^[Hh][Tt][Tt][Pp][Ss]://.+$');
     }
 
     function isValidMediaUrl(val) {
-      return isHttpsUrl(val) || (isBoundedString(val, 5, 256) && val.matches('^/src/assets/[^\\s]+$'));
+      return isHttpsUrl(val) || (isBoundedString(val, 5, 256) && val.matches('^/src/assets/.+$'));
+    }
+
+    function hasAdminCustomClaim() {
+      return isVerifiedUser() && (
+        (('admin' in request.auth.token) && request.auth.token.admin == true)
+        || (('role' in request.auth.token) && request.auth.token.role == 'admin')
+      );
     }
 
     function isBootstrappedAdmin() {
@@ -50,11 +57,18 @@ service cloud.firestore {
         );
     }
 
-    function isAdmin() {
-      return isBootstrappedAdmin() || (
-        isVerifiedUser()
+    function hasAdminRoleDoc() {
+      return isVerifiedUser()
         && exists(/databases/$(database)/documents/users/$(request.auth.uid))
-        && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'admin'
+        && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'admin';
+    }
+
+    function isAdmin() {
+      return isSignedIn() && (
+        request.auth.uid == 'xuaMa09tsnfSBryE9iKIdfFevMR2'
+        || hasAdminCustomClaim()
+        || isBootstrappedAdmin()
+        || hasAdminRoleDoc()
       );
     }
 
@@ -173,48 +187,64 @@ service cloud.firestore {
     function isValidExternalDownload(ext) {
       return ext is map
         && isHttpsUrl(ext.url)
-        && isBoundedString(ext.hostDomain, 3, 200)
+        && isBoundedString(ext.hostDomain, 2, 200)
         && isBoundedString(ext.sourceLabel, 1, 120)
         && ext.sourceType in ['official_site', 'github_release', 'authorized_mirror', 'other_authorized']
-        && isBoundedString(ext.authorizationNote, 8, 500)
-        && ext.linkHealth in ['ok', 'reported', 'dead']
+        && (!('authorizationNote' in ext) || isBoundedString(ext.authorizationNote, 0, 500))
+        && (!('linkHealth' in ext) || ext.linkHealth in ['ok', 'reported', 'dead'])
         && isBoundedString(ext.lastVerifiedAt, 1, 64)
-        && ext.keys().hasAll(['url', 'hostDomain', 'sourceLabel', 'sourceType', 'authorizationNote', 'linkHealth', 'lastVerifiedAt'])
+        && ext.keys().hasAll(['url', 'hostDomain', 'sourceLabel', 'sourceType', 'lastVerifiedAt'])
         && ext.keys().hasOnly(['url', 'hostDomain', 'sourceLabel', 'sourceType', 'authorizationNote', 'linkHealth', 'lastVerifiedAt']);
     }
 
     function isValidVersionInfo(ver) {
       return ver is map
         && isBoundedString(ver.versionName, 1, 40)
-        && ver.versionCode is int && ver.versionCode >= 1
+        && (ver.versionCode is int || ver.versionCode is number) && ver.versionCode >= 1
         && isBoundedString(ver.releasedAt, 1, 64)
         && isBoundedString(ver.fileSizeLabel, 1, 40)
         && isBoundedString(ver.minAndroid, 1, 40)
-        && isBoundedString(ver.changelog, 0, 1200)
+        && (!('changelog' in ver) || isBoundedString(ver.changelog, 0, 1200))
         && (!('sha256' in ver) || isBoundedString(ver.sha256, 64, 64))
-        && ver.keys().hasAll(['versionName', 'versionCode', 'releasedAt', 'fileSizeLabel', 'minAndroid', 'changelog'])
+        && ver.keys().hasAll(['versionName', 'versionCode', 'releasedAt', 'fileSizeLabel', 'minAndroid'])
         && ver.keys().hasOnly(['versionName', 'versionCode', 'releasedAt', 'fileSizeLabel', 'minAndroid', 'changelog', 'sha256']);
     }
 
     function isValidPendingChanges(pc) {
       return pc is map
         && isBoundedString(pc.submittedAt, 1, 64)
+        && (!('name' in pc) || isBoundedString(pc.name, 1, 80))
+        && (!('packageName' in pc) || isBoundedString(pc.packageName, 2, 140))
+        && (!('appType' in pc) || pc.appType in ['app', 'game'])
+        && (!('categorySlug' in pc) || isBoundedString(pc.categorySlug, 1, 40))
+        && (!('iconGlyph' in pc) || isBoundedString(pc.iconGlyph, 1, 40))
+        && (!('tags' in pc) || (pc.tags is list && pc.tags.size() <= 10))
+        && (!('permissionsSummary' in pc) || (pc.permissionsSummary is list && pc.permissionsSummary.size() <= 20))
+        && (!('minAndroid' in pc) || isBoundedString(pc.minAndroid, 1, 40))
+        && (!('ageRating' in pc) || isBoundedString(pc.ageRating, 1, 20))
+        && (!('sizeVerified' in pc) || pc.sizeVerified is bool)
+        && (!('authorizationNote' in pc) || isBoundedString(pc.authorizationNote, 0, 500))
+        && (!('alternativeNames' in pc) || (pc.alternativeNames is list && pc.alternativeNames.size() <= 30))
+        && (!('searchKeywords' in pc) || (pc.searchKeywords is list && pc.searchKeywords.size() <= 50))
         && (!('externalDownloadUrl' in pc) || isHttpsUrl(pc.externalDownloadUrl))
-        && (!('hostDomain' in pc) || isBoundedString(pc.hostDomain, 3, 200))
+        && (!('hostDomain' in pc) || isBoundedString(pc.hostDomain, 2, 200))
         && (!('sourceLabel' in pc) || isBoundedString(pc.sourceLabel, 1, 120))
         && (!('sourceType' in pc) || pc.sourceType in ['official_site', 'github_release', 'authorized_mirror', 'other_authorized'])
         && (!('privacyPolicyUrl' in pc) || pc.privacyPolicyUrl == null || isHttpsUrl(pc.privacyPolicyUrl))
         && (!('iconUrl' in pc) || pc.iconUrl == null || isHttpsUrl(pc.iconUrl))
         && (!('heroImage' in pc) || pc.heroImage == null || isValidMediaUrl(pc.heroImage))
-        && (!('screenshots' in pc) || (pc.screenshots is list && pc.screenshots.size() <= 8 && (pc.screenshots.size() == 0 || (isValidMediaUrl(pc.screenshots[0]) && isValidMediaUrl(pc.screenshots[pc.screenshots.size() - 1])))))
-        && (!('shortDescription' in pc) || isBoundedString(pc.shortDescription, 10, 160))
-        && (!('fullDescription' in pc) || isBoundedString(pc.fullDescription, 1, 3000))
+        && (!('screenshots' in pc) || (pc.screenshots is list && pc.screenshots.size() <= 12 && (pc.screenshots.size() == 0 || isValidMediaUrl(pc.screenshots[0]))))
+        && (!('shortDescription' in pc) || isBoundedString(pc.shortDescription, 2, 200))
+        && (!('fullDescription' in pc) || isBoundedString(pc.fullDescription, 0, 5000))
         && (!('versionName' in pc) || isBoundedString(pc.versionName, 1, 40))
-        && (!('versionCode' in pc) || (pc.versionCode is int && pc.versionCode >= 1))
+        && (!('versionCode' in pc) || ((pc.versionCode is int || pc.versionCode is number) && pc.versionCode >= 1))
         && (!('fileSizeLabel' in pc) || isBoundedString(pc.fileSizeLabel, 1, 40))
         && (!('changelog' in pc) || isBoundedString(pc.changelog, 0, 1200))
         && (!('sha256' in pc) || isBoundedString(pc.sha256, 64, 64))
         && pc.keys().hasOnly([
+          'name', 'packageName', 'appType', 'categorySlug', 'iconGlyph', 'tags',
+          'permissionsSummary', 'minAndroid', 'ageRating', 'sizeVerified',
+          'authorizationNote', 'alternativeNames', 'searchKeywords',
           'externalDownloadUrl', 'hostDomain', 'sourceLabel', 'sourceType',
           'privacyPolicyUrl', 'iconUrl', 'heroImage', 'screenshots',
           'shortDescription', 'fullDescription', 'versionName', 'versionCode',
@@ -225,26 +255,26 @@ service cloud.firestore {
     function isValidAppListing(data, appId) {
       return data.id == appId
         && isBoundedString(data.slug, 1, 80)
-        && isBoundedString(data.packageName, 3, 140)
-        && isBoundedString(data.name, 2, 80)
-        && isBoundedString(data.shortDescription, 10, 160)
-        && isBoundedString(data.fullDescription, 1, 3000)
-        && isBoundedString(data.categorySlug, 2, 40)
-        && isBoundedString(data.iconGlyph, 2, 40)
+        && isBoundedString(data.packageName, 2, 140)
+        && isBoundedString(data.name, 1, 80)
+        && isBoundedString(data.shortDescription, 2, 200)
+        && isBoundedString(data.fullDescription, 0, 5000)
+        && isBoundedString(data.categorySlug, 1, 40)
+        && isBoundedString(data.iconGlyph, 1, 40)
         && isBoundedString(data.developerId, 1, 128)
-        && isBoundedString(data.developerName, 2, 100)
+        && isBoundedString(data.developerName, 1, 100)
         && data.developerVerified is bool
         && isValidVersionInfo(data.currentVersion)
         && isValidExternalDownload(data.externalDownload)
         && data.status in ['draft', 'pending_review', 'changes_requested', 'published', 'rejected', 'suspended', 'archived']
         && data.featured is bool
         && data.avgRating is number && data.avgRating >= 0 && data.avgRating <= 5
-        && data.ratingCount is int && data.ratingCount >= 0
-        && data.clickCount is int && data.clickCount >= 0
+        && (data.ratingCount is int || data.ratingCount is number) && data.ratingCount >= 0
+        && (data.clickCount is int || data.clickCount is number) && data.clickCount >= 0
         && isBoundedString(data.createdAt, 1, 64)
         && isBoundedString(data.updatedAt, 1, 64)
         && (!('tags' in data) || (data.tags is list && data.tags.size() <= 10))
-        && (!('screenshots' in data) || (data.screenshots is list && data.screenshots.size() <= 8 && (data.screenshots.size() == 0 || (isValidMediaUrl(data.screenshots[0]) && isValidMediaUrl(data.screenshots[data.screenshots.size() - 1])))))
+        && (!('screenshots' in data) || (data.screenshots is list && data.screenshots.size() <= 12 && (data.screenshots.size() == 0 || isValidMediaUrl(data.screenshots[0]))))
         && (!('permissionsSummary' in data) || (data.permissionsSummary is list && data.permissionsSummary.size() <= 20))
         && (!('appType' in data) || data.appType in ['app', 'game'])
         && (!('trending' in data) || data.trending is bool)
@@ -258,7 +288,7 @@ service cloud.firestore {
         && (!('pendingChanges' in data) || data.pendingChanges == null || isValidPendingChanges(data.pendingChanges))
         && (!('publishedAt' in data) || data.publishedAt == null || isBoundedString(data.publishedAt, 1, 64))
         && (!('scheduledPublishAt' in data) || data.scheduledPublishAt == null || isBoundedString(data.scheduledPublishAt, 1, 64))
-        && (!('featuredRank' in data) || data.featuredRank == null || (data.featuredRank is int && data.featuredRank >= 1 && data.featuredRank <= 100))
+        && (!('featuredRank' in data) || data.featuredRank == null || ((data.featuredRank is int || data.featuredRank is number) && data.featuredRank >= 1 && data.featuredRank <= 100))
         && (!('adminNote' in data) || data.adminNote == null || isBoundedString(data.adminNote, 0, 600))
         && (!('rejectionReason' in data) || data.rejectionReason == null || isBoundedString(data.rejectionReason, 0, 600))
         && (!('alternativeNames' in data) || (data.alternativeNames is list && data.alternativeNames.size() <= 30))
@@ -332,7 +362,7 @@ service cloud.firestore {
         && isBoundedString(data.developerName, 2, 100)
         && data.submissionType in ['initial', 'resubmission', 'update']
         && isBoundedString(data.versionName, 1, 40)
-        && data.versionCode is int && data.versionCode >= 1
+        && (data.versionCode is int || data.versionCode is number) && data.versionCode >= 1
         && isHttpsUrl(data.externalUrl)
         && data.status in ['draft', 'pending_review', 'changes_requested', 'approved', 'rejected', 'suspended', 'restored']
         && (!('adminNote' in data) || isBoundedString(data.adminNote, 0, 600))
@@ -360,7 +390,7 @@ service cloud.firestore {
         && isBoundedString(data.instructions, 0, 600)
         && isBoundedString(data.supportedPaymentType, 2, 80)
         && data.active is bool
-        && data.displayOrder is int && data.displayOrder >= 0 && data.displayOrder <= 1000
+        && (data.displayOrder is int || data.displayOrder is number) && data.displayOrder >= 0 && data.displayOrder <= 1000
         && isBoundedString(data.createdAt, 1, 64)
         && isBoundedString(data.updatedAt, 1, 64)
         && data.keys().hasAll([
@@ -380,7 +410,7 @@ service cloud.firestore {
         && data.userId == userId
         && isBoundedString(data.id, 1, 160)
         && isBoundedString(data.userName, 1, 80)
-        && data.rating is int && data.rating >= 1 && data.rating <= 5
+        && (data.rating is int || data.rating is number) && data.rating >= 1 && data.rating <= 5
         && isBoundedString(data.comment, 4, 600)
         && (!('developerReply' in data) || (
           data.developerReply is map
@@ -542,13 +572,13 @@ service cloud.firestore {
         && isBoundedString(data.description, 0, 500)
         && data.price is number && data.price >= 0 && data.price <= 10000000
         && isBoundedString(data.currency, 3, 10)
-        && data.durationDays is int && data.durationDays >= 1 && data.durationDays <= 365
+        && (data.durationDays is int || data.durationDays is number) && data.durationDays >= 1 && data.durationDays <= 365
         && data.allowedPlacements is list && data.allowedPlacements.size() >= 1 && data.allowedPlacements.size() <= 6
-        && data.maxAppsPerCampaign is int && data.maxAppsPerCampaign >= 1 && data.maxAppsPerCampaign <= 50
-        && data.maxActiveCampaigns is int && data.maxActiveCampaigns >= 0 && data.maxActiveCampaigns <= 1000
-        && data.maxImpressionsPerCampaign is int && data.maxImpressionsPerCampaign >= 0 && data.maxImpressionsPerCampaign <= 100000000
+        && (data.maxAppsPerCampaign is int || data.maxAppsPerCampaign is number) && data.maxAppsPerCampaign >= 1 && data.maxAppsPerCampaign <= 50
+        && (data.maxActiveCampaigns is int || data.maxActiveCampaigns is number) && data.maxActiveCampaigns >= 0 && data.maxActiveCampaigns <= 1000
+        && (data.maxImpressionsPerCampaign is int || data.maxImpressionsPerCampaign is number) && data.maxImpressionsPerCampaign >= 0 && data.maxImpressionsPerCampaign <= 100000000
         && data.active is bool
-        && data.sortOrder is int && data.sortOrder >= 0 && data.sortOrder <= 1000
+        && (data.sortOrder is int || data.sortOrder is number) && data.sortOrder >= 0 && data.sortOrder <= 1000
         && isBoundedString(data.createdAt, 1, 64)
         && isBoundedString(data.updatedAt, 1, 64)
         && data.keys().hasAll([
@@ -569,7 +599,7 @@ service cloud.firestore {
         && isBoundedString(data.label, 2, 80)
         && isBoundedString(data.description, 0, 300)
         && data.enabled is bool
-        && data.maxSlots is int && data.maxSlots >= 0 && data.maxSlots <= 50
+        && (data.maxSlots is int || data.maxSlots is number) && data.maxSlots >= 0 && data.maxSlots <= 50
         && isBoundedString(data.updatedAt, 1, 64)
         && data.keys().hasAll(['id', 'label', 'description', 'enabled', 'maxSlots', 'updatedAt'])
         && data.keys().hasOnly(['id', 'label', 'description', 'enabled', 'maxSlots', 'updatedAt']);
@@ -581,7 +611,7 @@ service cloud.firestore {
         && isBoundedString(data.currency, 3, 10)
         && isBoundedString(data.defaultInstructions, 0, 800)
         && data.requireManualApproval is bool
-        && data.maxCampaignsPerDeveloper is int && data.maxCampaignsPerDeveloper >= 1 && data.maxCampaignsPerDeveloper <= 100
+        && (data.maxCampaignsPerDeveloper is int || data.maxCampaignsPerDeveloper is number) && data.maxCampaignsPerDeveloper >= 1 && data.maxCampaignsPerDeveloper <= 100
         && data.paymentMethods is list && data.paymentMethods.size() <= 20
         && isBoundedString(data.updatedAt, 1, 64)
         && data.keys().hasAll([
@@ -609,8 +639,8 @@ service cloud.firestore {
         && data.price is number && data.price >= 0 && data.price <= 10000000
         && (!('packagePriceSnapshot' in data) || (data.packagePriceSnapshot is number && data.packagePriceSnapshot >= 0 && data.packagePriceSnapshot <= 10000000))
         && isBoundedString(data.currency, 3, 10)
-        && data.durationDays is int && data.durationDays >= 1 && data.durationDays <= 365
-        && (!('maxAppsPerCampaignSnapshot' in data) || (data.maxAppsPerCampaignSnapshot is int && data.maxAppsPerCampaignSnapshot >= 1 && data.maxAppsPerCampaignSnapshot <= 50))
+        && (data.durationDays is int || data.durationDays is number) && data.durationDays >= 1 && data.durationDays <= 365
+        && (!('maxAppsPerCampaignSnapshot' in data) || ((data.maxAppsPerCampaignSnapshot is int || data.maxAppsPerCampaignSnapshot is number) && data.maxAppsPerCampaignSnapshot >= 1 && data.maxAppsPerCampaignSnapshot <= 50))
         && (!('selectedAppIds' in data) || (
           data.selectedAppIds is list
           && data.selectedAppIds.size() <= 50
@@ -620,7 +650,7 @@ service cloud.firestore {
             && isValidId(data.selectedAppIds[data.selectedAppIds.size() - 1])
           ))
         ))
-        && (!('selectedAppCount' in data) || (data.selectedAppCount is int && data.selectedAppCount >= 0 && data.selectedAppCount <= 50))
+        && (!('selectedAppCount' in data) || ((data.selectedAppCount is int || data.selectedAppCount is number) && data.selectedAppCount >= 0 && data.selectedAppCount <= 50))
         && (!('selectedAppsSnapshot' in data) || (
           data.selectedAppsSnapshot is list
           && data.selectedAppsSnapshot.size() <= 50
@@ -641,10 +671,10 @@ service cloud.firestore {
         && data.paymentStatus in ['unpaid', 'pending', 'pending_verification', 'submitted', 'verified', 'rejected', 'refund_pending', 'refunded', 'needs_info']
         && data.adminApproved is bool
         && (!('campaignApprovalStatus' in data) || data.campaignApprovalStatus in ['pending', 'approved', 'rejected'])
-        && data.impressions is int && data.impressions >= 0
-        && data.uniqueImpressions is int && data.uniqueImpressions >= 0
-        && data.clicks is int && data.clicks >= 0
-        && data.uniqueClicks is int && data.uniqueClicks >= 0
+        && (data.impressions is int || data.impressions is number) && data.impressions >= 0
+        && (data.uniqueImpressions is int || data.uniqueImpressions is number) && data.uniqueImpressions >= 0
+        && (data.clicks is int || data.clicks is number) && data.clicks >= 0
+        && (data.uniqueClicks is int || data.uniqueClicks is number) && data.uniqueClicks >= 0
         && isBoundedString(data.createdAt, 1, 64)
         && isBoundedString(data.updatedAt, 1, 64)
         && (!('appIconUrl' in data) || isHttpsUrl(data.appIconUrl))
@@ -679,7 +709,7 @@ service cloud.firestore {
         && isValidId(data.campaignId)
         && isValidId(data.appId)
         && isBoundedString(data.appName, 1, 100)
-        && (!('selectedAppCount' in data) || (data.selectedAppCount is int && data.selectedAppCount >= 0 && data.selectedAppCount <= 50))
+        && (!('selectedAppCount' in data) || ((data.selectedAppCount is int || data.selectedAppCount is number) && data.selectedAppCount >= 0 && data.selectedAppCount <= 50))
         && isBoundedString(data.developerId, 1, 128)
         && isBoundedString(data.developerName, 1, 100)
         && isValidId(data.packageId)
@@ -751,7 +781,7 @@ service cloud.firestore {
         && data.appIds is list && data.appIds.size() <= 40
         && (!('accent' in data) || data.accent in ['gold', 'silver'])
         && data.active is bool
-        && data.sortOrder is int && data.sortOrder >= 0 && data.sortOrder <= 1000
+        && (data.sortOrder is int || data.sortOrder is number) && data.sortOrder >= 0 && data.sortOrder <= 1000
         && isBoundedString(data.createdAt, 1, 64)
         && isBoundedString(data.updatedAt, 1, 64)
         && data.keys().hasAll(['id', 'title', 'description', 'appIds', 'active', 'sortOrder', 'createdAt', 'updatedAt'])
@@ -768,7 +798,7 @@ service cloud.firestore {
         && data.status in ['open', 'planned', 'in_progress', 'completed', 'declined']
         && (!('adminNote' in data) || isBoundedString(data.adminNote, 0, 500))
         && data.voterIds is list && data.voterIds.size() <= 500
-        && data.voteCount is int && data.voteCount >= 0 && data.voteCount <= 500
+        && (data.voteCount is int || data.voteCount is number) && data.voteCount >= 0 && data.voteCount <= 500
         && isBoundedString(data.createdAt, 1, 64)
         && isBoundedString(data.updatedAt, 1, 64)
         && data.keys().hasAll(['id', 'title', 'details', 'category', 'authorId', 'authorName', 'status', 'voterIds', 'voteCount', 'createdAt', 'updatedAt'])
@@ -799,7 +829,7 @@ service cloud.firestore {
         && isValidUserProfile(incoming(), uid)
         && incoming().emailVerified == (request.auth.token.email_verified == true)
         && (
-          (isBootstrappedAdmin() && incoming().role == 'admin') ||
+          ((hasAdminCustomClaim() || isBootstrappedAdmin()) && incoming().role == 'admin') ||
           (incoming().role == 'user' && incoming().developerStatus == 'none')
         );
       allow update: if isValidId(uid)
@@ -856,7 +886,7 @@ service cloud.firestore {
     // Registered developer profiles (PII isolation: owner or admin only)
     match /developers/{uid} {
       allow get: if isValidId(uid) && isSignedIn() && (request.auth.uid == uid || isAdmin());
-      allow list: if isAdmin() || (isSignedIn() && existing().uid == request.auth.uid);
+      allow list: if (isSignedIn() && existing().uid == request.auth.uid) || isAdmin();
       allow create: if isValidId(uid)
         && isVerifiedUser()
         && request.auth.uid == uid
@@ -913,40 +943,47 @@ service cloud.firestore {
     match /apps/{appId} {
       allow get: if isValidId(appId) && (
         existing().status == 'published'
-        || isAdmin()
         || (isSignedIn() && existing().developerId == request.auth.uid)
+        || isAdmin()
       );
       allow list: if existing().status == 'published'
-        || isAdmin()
-        || (isSignedIn() && existing().developerId == request.auth.uid);
+        || (isSignedIn() && existing().developerId == request.auth.uid)
+        || isAdmin();
 
       allow create: if isValidId(appId)
-        && isApprovedDeveloper()
-        && isValidAppListing(incoming(), appId)
         && (
-          isAdmin() || (
-            incoming().developerId == request.auth.uid
+          (
+            isAdmin()
+            && incoming().id == appId
+            && isBoundedString(incoming().developerId, 1, 128)
+          ) || (
+            isApprovedDeveloper()
+            && isValidAppListing(incoming(), appId)
+            && incoming().developerId == request.auth.uid
             && incoming().status in ['draft', 'pending_review']
             && incoming().featured == false
+            && (!('trending' in incoming()) || incoming().trending == false)
             && incoming().publishedAt == null
+            && incoming().avgRating == 0
             && incoming().clickCount == 0
             && incoming().ratingCount == 0
           )
         );
 
       allow update: if isValidId(appId)
-        && isValidAppListing(incoming(), appId)
-        && incoming().id == existing().id
-        && incoming().developerId == existing().developerId
-        && incoming().createdAt == existing().createdAt
+        && (!('id' in existing()) || incoming().id == existing().id)
         && (
           isAdmin() || (
             isApprovedDeveloper()
+            && isValidAppListing(incoming(), appId)
             && existing().developerId == request.auth.uid
+            && incoming().developerId == existing().developerId
+            && (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt)
             && existing().status in ['draft', 'pending_review', 'changes_requested', 'rejected']
             && incoming().status in ['draft', 'pending_review']
             && incoming().featured == false
-            && incoming().publishedAt == null
+            && (!('trending' in incoming()) || incoming().trending == existing().trending || incoming().trending == false)
+            && (!('publishedAt' in incoming()) || incoming().publishedAt == null)
             && incoming().clickCount == existing().clickCount
             && incoming().avgRating == existing().avgRating
             && incoming().ratingCount == existing().ratingCount
@@ -960,6 +997,8 @@ service cloud.firestore {
           ) || (
             isApprovedDeveloper()
             && existing().developerId == request.auth.uid
+            && incoming().developerId == existing().developerId
+            && (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt)
             && existing().status == 'published'
             && incoming().featured == existing().featured
             && incoming().status == existing().status
@@ -978,7 +1017,7 @@ service cloud.firestore {
             && incoming().avgRating is number
             && incoming().avgRating >= 0
             && incoming().avgRating <= 5
-            && incoming().ratingCount is int
+            && (incoming().ratingCount is int || incoming().ratingCount is number)
             && incoming().ratingCount >= 0
             && incoming().ratingCount >= existing().ratingCount - 1
             && incoming().ratingCount <= existing().ratingCount + 1
@@ -992,28 +1031,28 @@ service cloud.firestore {
       match /versions/{versionId} {
         allow get: if isValidId(appId) && isValidId(versionId) && (
           get(/databases/$(database)/documents/apps/$(appId)).data.status == 'published'
-          || isAdmin()
           || (isSignedIn() && get(/databases/$(database)/documents/apps/$(appId)).data.developerId == request.auth.uid)
+          || isAdmin()
         );
         allow list: if isValidId(appId) && (
           get(/databases/$(database)/documents/apps/$(appId)).data.status == 'published'
-          || isAdmin()
           || (isSignedIn() && get(/databases/$(database)/documents/apps/$(appId)).data.developerId == request.auth.uid)
+          || isAdmin()
         );
         allow create: if isValidId(appId)
           && isValidId(versionId)
-          && isHttpsUrl(incoming().externalUrl)
-          && isBoundedString(incoming().versionName, 1, 40)
-          && incoming().versionCode is int && incoming().versionCode >= 1
-          && incoming().keys().hasAll(['id', 'versionName', 'versionCode', 'externalUrl', 'hostDomain', 'fileSizeLabel', 'changelog', 'status', 'createdAt'])
-          && incoming().keys().hasOnly([
-            'id', 'versionName', 'versionCode', 'externalUrl', 'hostDomain',
-            'fileSizeLabel', 'changelog', 'sha256', 'status', 'createdAt'
-          ])
           && (
             isAdmin()
             || (
               isApprovedDeveloper()
+              && isHttpsUrl(incoming().externalUrl)
+              && isBoundedString(incoming().versionName, 1, 40)
+              && (incoming().versionCode is int || incoming().versionCode is number) && incoming().versionCode >= 1
+              && incoming().keys().hasAll(['id', 'versionName', 'versionCode', 'externalUrl', 'hostDomain', 'fileSizeLabel', 'changelog', 'status', 'createdAt'])
+              && incoming().keys().hasOnly([
+                'id', 'versionName', 'versionCode', 'externalUrl', 'hostDomain',
+                'fileSizeLabel', 'changelog', 'sha256', 'status', 'createdAt'
+              ])
               && get(/databases/$(database)/documents/apps/$(appId)).data.developerId == request.auth.uid
             )
           );
@@ -1064,8 +1103,8 @@ service cloud.firestore {
 
     // Outbound redirect logs (published apps only)
     match /downloadLogs/{logId} {
-      allow get: if isValidId(logId) && isSignedIn() && (isAdmin() || existing().userId == request.auth.uid);
-      allow list: if isAdmin() || (isSignedIn() && existing().userId == request.auth.uid);
+      allow get: if isValidId(logId) && isSignedIn() && (existing().userId == request.auth.uid || isAdmin());
+      allow list: if (isSignedIn() && existing().userId == request.auth.uid) || isAdmin();
       allow create: if isValidId(logId)
         && isValidDownloadLog(incoming())
         && exists(/databases/$(database)/documents/apps/$(incoming().appId))
@@ -1076,7 +1115,7 @@ service cloud.firestore {
     // Developer verification requests
     match /developerApplications/{uid} {
       allow get: if isValidId(uid) && isSignedIn() && (request.auth.uid == uid || isAdmin());
-      allow list: if isAdmin() || (isSignedIn() && existing().uid == request.auth.uid);
+      allow list: if (isSignedIn() && existing().uid == request.auth.uid) || isAdmin();
       allow create: if isValidId(uid)
         && isVerifiedUser()
         && request.auth.uid == uid
@@ -1132,8 +1171,8 @@ service cloud.firestore {
 
     // User privacy data export / account deletion requests (strict owner/admin isolation)
     match /data_requests/{requestId} {
-      allow get: if isValidId(requestId) && isSignedIn() && (isAdmin() || existing().userId == request.auth.uid);
-      allow list: if isAdmin() || (isSignedIn() && existing().userId == request.auth.uid);
+      allow get: if isValidId(requestId) && isSignedIn() && (existing().userId == request.auth.uid || isAdmin());
+      allow list: if (isSignedIn() && existing().userId == request.auth.uid) || isAdmin();
       allow create: if isValidId(requestId)
         && isSignedIn()
         && incoming().userId == request.auth.uid
@@ -1159,14 +1198,14 @@ service cloud.firestore {
 
     // App submission & resubmission audit log
     match /app_submissions/{submissionId} {
-      allow get: if isValidId(submissionId) && isSignedIn() && (isAdmin() || existing().developerId == request.auth.uid);
-      allow list: if isAdmin() || (isSignedIn() && existing().developerId == request.auth.uid);
+      allow get: if isValidId(submissionId) && isSignedIn() && (existing().developerId == request.auth.uid || isAdmin());
+      allow list: if (isSignedIn() && existing().developerId == request.auth.uid) || isAdmin();
       allow create: if isValidId(submissionId)
-        && isApprovedDeveloper()
-        && isValidAppSubmission(incoming(), submissionId)
         && (
           isAdmin() || (
-            incoming().developerId == request.auth.uid
+            isApprovedDeveloper()
+            && isValidAppSubmission(incoming(), submissionId)
+            && incoming().developerId == request.auth.uid
             && incoming().status in ['draft', 'pending_review']
             && exists(/databases/$(database)/documents/apps/$(incoming().appId))
             && get(/databases/$(database)/documents/apps/$(incoming().appId)).data.developerId == request.auth.uid
@@ -1220,12 +1259,12 @@ service cloud.firestore {
     match /promotion_campaigns/{campaignId} {
       allow get: if isValidId(campaignId) && (
         existing().status in ['active', 'approved']
-        || isAdmin()
         || (isSignedIn() && existing().developerId == request.auth.uid)
+        || isAdmin()
       );
       allow list: if existing().status in ['active', 'approved']
-        || isAdmin()
-        || (isSignedIn() && existing().developerId == request.auth.uid);
+        || (isSignedIn() && existing().developerId == request.auth.uid)
+        || isAdmin();
 
       allow create: if isValidId(campaignId)
         && isActiveDeveloper()
@@ -1370,8 +1409,8 @@ service cloud.firestore {
 
     // 5. Manual payment proof records (only admins can verify/reject/refund/request info)
     match /promotion_payments/{paymentId} {
-      allow get: if isValidId(paymentId) && isSignedIn() && (isAdmin() || existing().developerId == request.auth.uid);
-      allow list: if isAdmin() || (isSignedIn() && existing().developerId == request.auth.uid);
+      allow get: if isValidId(paymentId) && isSignedIn() && (existing().developerId == request.auth.uid || isAdmin());
+      allow list: if (isSignedIn() && existing().developerId == request.auth.uid) || isAdmin();
       allow create: if isValidId(paymentId)
         && isActiveDeveloper()
         && isValidPromoPayment(incoming(), paymentId)

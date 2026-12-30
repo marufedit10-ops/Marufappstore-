@@ -2,12 +2,13 @@ import { useEffect, useState, type FormEvent } from 'react';
 import { AlertTriangle, ImagePlus, Save, Send, Trash2, X } from 'lucide-react';
 import { CATEGORIES } from '../../config/brand';
 import type { SubmitAppInput } from '../../contexts/StoreContext';
-import type { AppListing } from '../../types/app';
+import type { AppListing, ExternalSourceType } from '../../types/app';
 import { AppIconTile, ICON_GLYPH_OPTIONS } from '../apps/AppIconTile';
 import { SmartMediaImage, type DetectedOrientation } from '../apps/SmartMediaImage';
 
 interface DeveloperAppEditorModalProps {
   app: AppListing | null;
+  isAdmin?: boolean;
   onClose: () => void;
   onSave: (
     appId: string,
@@ -16,8 +17,16 @@ interface DeveloperAppEditorModalProps {
   onSuccess: (message: string) => void;
 }
 
+const SOURCE_TYPE_OPTIONS: { value: ExternalSourceType; label: string }[] = [
+  { value: 'official_site', label: 'Official Site' },
+  { value: 'github_release', label: 'GitHub Release' },
+  { value: 'authorized_mirror', label: 'Authorized Mirror' },
+  { value: 'other_authorized', label: 'Other Authorized' },
+];
+
 export function DeveloperAppEditorModal({
   app,
+  isAdmin = false,
   onClose,
   onSave,
   onSuccess,
@@ -42,45 +51,72 @@ export function DeveloperAppEditorModal({
   const [minAndroid, setMinAndroid] = useState('Android 9+');
   const [changelog, setChangelog] = useState('');
   const [externalUrl, setExternalUrl] = useState('');
+  const [sourceLabel, setSourceLabel] = useState('');
+  const [sourceType, setSourceType] = useState<ExternalSourceType>('official_site');
+  const [authorizationNote, setAuthorizationNote] = useState('');
   const [privacyPolicyUrl, setPrivacyPolicyUrl] = useState('');
   const [sha256, setSha256] = useState('');
   const [tagsInput, setTagsInput] = useState('');
   const [permissionsInput, setPermissionsInput] = useState('');
+  const [altNamesInput, setAltNamesInput] = useState('');
+  const [keywordsInput, setKeywordsInput] = useState('');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     if (!app) return;
-    setName(app.name);
-    setPackageName(app.packageName);
-    setAppType(app.appType || 'app');
-    setCategorySlug(app.categorySlug);
-    setIconGlyph(app.iconGlyph || 'layers');
-    setIconUrl(app.iconUrl || '');
-    setHeroImage(app.heroImage || '');
+    const pc = app.status === 'published' && !isAdmin ? app.pendingChanges : null;
+    setName(pc?.name || app.name);
+    setPackageName(pc?.packageName || app.packageName);
+    setAppType(pc?.appType || app.appType || 'app');
+    setCategorySlug(pc?.categorySlug || app.categorySlug);
+    setIconGlyph(pc?.iconGlyph || app.iconGlyph || 'layers');
+    setIconUrl(pc?.iconUrl || app.iconUrl || '');
+    setHeroImage(pc?.heroImage || app.heroImage || '');
     setScreenshotDraft('');
-    setScreenshotsList(app.screenshots || []);
+    setScreenshotsList(pc?.screenshots && pc.screenshots.length > 0 ? pc.screenshots : app.screenshots || []);
     setShotOrientations({});
-    setAgeRating(app.ageRating || '');
-    setSizeVerified(Boolean(app.sizeVerified));
-    setShortDescription(app.shortDescription);
-    setFullDescription(app.fullDescription);
-    setVersionName(app.currentVersion.versionName);
-    setVersionCode(String(app.currentVersion.versionCode));
-    setFileSizeLabel(app.currentVersion.fileSizeLabel);
-    setMinAndroid(app.currentVersion.minAndroid);
-    setChangelog(app.currentVersion.changelog);
-    setExternalUrl(app.externalDownload.url);
-    setPrivacyPolicyUrl(app.privacyPolicyUrl || '');
-    setSha256(app.currentVersion.sha256 || '');
-    setTagsInput(app.tags.join(', '));
-    setPermissionsInput(app.permissionsSummary.join(', '));
+    setAgeRating(pc?.ageRating || app.ageRating || '');
+    setSizeVerified(pc?.sizeVerified !== undefined ? pc.sizeVerified : Boolean(app.sizeVerified));
+    setShortDescription(pc?.shortDescription || app.shortDescription);
+    setFullDescription(pc?.fullDescription || app.fullDescription);
+    setVersionName(pc?.versionName || app.currentVersion.versionName);
+    setVersionCode(String(pc?.versionCode || app.currentVersion.versionCode));
+    setFileSizeLabel(pc?.fileSizeLabel || app.currentVersion.fileSizeLabel);
+    setMinAndroid(pc?.minAndroid || app.currentVersion.minAndroid);
+    setChangelog(pc?.changelog ?? app.currentVersion.changelog);
+    setExternalUrl(pc?.externalDownloadUrl || app.externalDownload.url);
+    setSourceLabel(pc?.sourceLabel || app.externalDownload.sourceLabel || '');
+    setSourceType(pc?.sourceType || app.externalDownload.sourceType || 'official_site');
+    setAuthorizationNote(pc?.authorizationNote || app.externalDownload.authorizationNote || '');
+    setPrivacyPolicyUrl(pc?.privacyPolicyUrl || app.privacyPolicyUrl || '');
+    setSha256(pc?.sha256 || app.currentVersion.sha256 || '');
+    setTagsInput((pc?.tags && pc.tags.length > 0 ? pc.tags : app.tags).join(', '));
+    setPermissionsInput(
+      (pc?.permissionsSummary && pc.permissionsSummary.length > 0
+        ? pc.permissionsSummary
+        : app.permissionsSummary
+      ).join(', '),
+    );
+    setAltNamesInput(
+      (pc?.alternativeNames && pc.alternativeNames.length > 0
+        ? pc.alternativeNames
+        : app.alternativeNames || []
+      ).join(', '),
+    );
+    setKeywordsInput(
+      (pc?.searchKeywords && pc.searchKeywords.length > 0
+        ? pc.searchKeywords
+        : app.searchKeywords || []
+      ).join(', '),
+    );
     setSaving(false);
     setError(null);
-  }, [app]);
+  }, [app, isAdmin]);
 
   if (!app) return null;
 
+  const isPublished = app.status === 'published';
   const feedbackText = app.rejectionReason || app.adminNote;
 
   const handleAction = async (submitForReview: boolean, e?: FormEvent) => {
@@ -89,6 +125,11 @@ export function DeveloperAppEditorModal({
     setSaving(true);
     setError(null);
     try {
+      const extraDraftShots = screenshotDraft
+        .split(/[\n,]+/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+      const mergedScreenshots = Array.from(new Set([...screenshotsList, ...extraDraftShots])).slice(0, 8);
       const res = await onSave(app.id, {
         name,
         packageName,
@@ -97,7 +138,7 @@ export function DeveloperAppEditorModal({
         iconGlyph,
         iconUrl: iconUrl.trim() || undefined,
         heroImage: heroImage.trim() || undefined,
-        screenshots: screenshotsList,
+        screenshots: mergedScreenshots,
         ageRating: ageRating.trim() || undefined,
         sizeVerified,
         shortDescription,
@@ -108,10 +149,15 @@ export function DeveloperAppEditorModal({
         minAndroid,
         changelog,
         externalUrl,
+        sourceLabel: sourceLabel.trim() || undefined,
+        sourceType,
+        authorizationNote: authorizationNote.trim() || undefined,
         privacyPolicyUrl: privacyPolicyUrl.trim() || undefined,
         sha256,
         tags: tagsInput.split(',').map((t) => t.trim()).filter(Boolean),
         permissionsSummary: permissionsInput.split(',').map((p) => p.trim()).filter(Boolean),
+        alternativeNames: altNamesInput.split(',').map((s) => s.trim()).filter(Boolean),
+        searchKeywords: keywordsInput.split(',').map((s) => s.trim()).filter(Boolean),
         submitForReview,
       });
 
@@ -121,9 +167,13 @@ export function DeveloperAppEditorModal({
       }
 
       onSuccess(
-        submitForReview
-          ? `${name.trim()} submitted for admin review.`
-          : `Draft saved for ${name.trim()}.`,
+        isPublished && !isAdmin
+          ? `Full update for ${name.trim()} submitted for admin review. Your live listing remains active.`
+          : isPublished && isAdmin && submitForReview
+            ? `Saved live changes for ${name.trim()}.`
+            : submitForReview
+              ? `${name.trim()} submitted for admin review.`
+              : `Draft saved for ${name.trim()}.`,
       );
       onClose();
     } finally {
@@ -142,7 +192,7 @@ export function DeveloperAppEditorModal({
         <div className="flex items-start justify-between gap-4 border-b border-white/[0.08] pb-4">
           <div>
             <h2 id="dev-edit-app-title" className="text-lg sm:text-xl font-semibold text-[#F7F7FA]">
-              Edit & Resubmit · {app.name}
+              {isPublished ? 'Edit Published App' : 'Edit & Resubmit'} · {app.name}
             </h2>
             <p className="text-xs text-[#A8A8B3] mt-0.5 capitalize">
               Current status: {app.status.replace('_', ' ')}
@@ -157,6 +207,12 @@ export function DeveloperAppEditorModal({
             <X className="w-5 h-5" />
           </button>
         </div>
+
+        {isPublished && !isAdmin && (
+          <div className="rounded-2xl bg-[#D9A438]/10 border border-[#F4CF6A]/25 p-3.5 text-xs text-[#DFC27D] leading-relaxed">
+            You can edit every field of this published app. Changes are staged for admin approval so the current live listing stays online safely until reviewed.
+          </div>
+        )}
 
         {feedbackText && (
           <div className="rounded-2xl bg-rose-500/12 border border-rose-400/30 p-4 flex items-start gap-2.5 text-xs text-rose-200">
@@ -371,6 +427,43 @@ export function DeveloperAppEditorModal({
             </p>
           </div>
 
+          <div className="space-y-1">
+            <label className="block text-xs font-medium text-[#A8A8B3]">Source Label</label>
+            <input
+              type="text"
+              value={sourceLabel}
+              onChange={(e) => setSourceLabel(e.target.value)}
+              placeholder="e.g. Official Site / GitHub Releases"
+              className="glass-input w-full rounded-xl px-3.5 py-2 text-xs"
+            />
+          </div>
+
+          <div className="space-y-1">
+            <label className="block text-xs font-medium text-[#A8A8B3]">Source Type</label>
+            <select
+              value={sourceType}
+              onChange={(e) => setSourceType(e.target.value as ExternalSourceType)}
+              className="glass-input w-full rounded-xl px-3.5 py-2 text-xs"
+            >
+              {SOURCE_TYPE_OPTIONS.map((opt) => (
+                <option key={opt.value} value={opt.value} className="bg-[#121216]">
+                  {opt.label}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="sm:col-span-2 space-y-1">
+            <label className="block text-xs font-medium text-[#A8A8B3]">Authorization Note</label>
+            <input
+              type="text"
+              value={authorizationNote}
+              onChange={(e) => setAuthorizationNote(e.target.value)}
+              placeholder="Direct signed release hosted by the official publisher."
+              className="glass-input w-full rounded-xl px-3.5 py-2 text-xs"
+            />
+          </div>
+
           <div className="sm:col-span-2 space-y-1">
             <label className="block text-xs font-medium text-[#A8A8B3]">Privacy Policy URL (optional HTTPS)</label>
             <input
@@ -445,6 +538,39 @@ export function DeveloperAppEditorModal({
           </div>
 
           <div className="sm:col-span-2 space-y-1">
+            <label className="block text-xs font-medium text-[#A8A8B3]">Permissions Summary (comma-separated)</label>
+            <input
+              type="text"
+              value={permissionsInput}
+              onChange={(e) => setPermissionsInput(e.target.value)}
+              placeholder="Internet, Camera, Storage"
+              className="glass-input w-full rounded-xl px-3 py-2 text-xs"
+            />
+          </div>
+
+          <div className="space-y-1">
+            <label className="block text-xs font-medium text-[#A8A8B3]">Alternative Search Names</label>
+            <input
+              type="text"
+              value={altNamesInput}
+              onChange={(e) => setAltNamesInput(e.target.value)}
+              placeholder="Optional aliases (comma-separated)"
+              className="glass-input w-full rounded-xl px-3 py-2 text-xs"
+            />
+          </div>
+
+          <div className="space-y-1">
+            <label className="block text-xs font-medium text-[#A8A8B3]">Search Keywords</label>
+            <input
+              type="text"
+              value={keywordsInput}
+              onChange={(e) => setKeywordsInput(e.target.value)}
+              placeholder="Optional keywords (comma-separated)"
+              className="glass-input w-full rounded-xl px-3 py-2 text-xs"
+            />
+          </div>
+
+          <div className="sm:col-span-2 space-y-1">
             <label className="block text-xs font-medium text-[#A8A8B3]">SHA-256 (optional)</label>
             <input
               type="text"
@@ -488,15 +614,17 @@ export function DeveloperAppEditorModal({
             >
               Cancel
             </button>
-            <button
-              type="button"
-              disabled={saving}
-              onClick={() => void handleAction(false)}
-              className="px-4 py-2 rounded-xl border border-white/15 text-xs font-semibold text-[#F7F7FA] hover:border-white/35 disabled:opacity-50 inline-flex items-center gap-1.5"
-            >
-              <Save className="w-3.5 h-3.5" />
-              <span>{saving ? 'Saving...' : 'Save Draft'}</span>
-            </button>
+            {(!isPublished || isAdmin) && (
+              <button
+                type="button"
+                disabled={saving}
+                onClick={() => void handleAction(false)}
+                className="px-4 py-2 rounded-xl border border-white/15 text-xs font-semibold text-[#F7F7FA] hover:border-white/35 disabled:opacity-50 inline-flex items-center gap-1.5"
+              >
+                <Save className="w-3.5 h-3.5" />
+                <span>{saving ? 'Saving...' : 'Save Draft'}</span>
+              </button>
+            )}
             <button
               type="submit"
               disabled={saving}
@@ -506,9 +634,13 @@ export function DeveloperAppEditorModal({
               <span>
                 {saving
                   ? 'Saving...'
-                  : app.status === 'rejected' || app.status === 'changes_requested'
-                    ? 'Resubmit for Review'
-                    : 'Submit for Review'}
+                  : isPublished && isAdmin
+                    ? 'Save Live Changes'
+                    : isPublished
+                      ? 'Submit Update for Review'
+                      : app.status === 'rejected' || app.status === 'changes_requested'
+                        ? 'Resubmit for Review'
+                        : 'Submit for Review'}
               </span>
             </button>
           </div>

@@ -14,6 +14,7 @@ import {
 } from 'firebase/firestore';
 import { firebaseDb, handleFirestoreError, OperationType } from '../config/firebase';
 import { fetchWithPublicCache, invalidatePublicCache } from '../utils/publicCache';
+import { ScopedMemoryCache } from '../utils/quotaOptimizer';
 import {
   recordFirebaseCacheHit,
   recordFirebaseError,
@@ -40,8 +41,16 @@ export interface PublicDeveloperSummary {
   developerType?: 'individual' | 'organization';
 }
 
-const PUBLIC_COLLECTIONS_TTL_MS = 2 * 60 * 1000;
-const PUBLIC_REQUESTS_TTL_MS = 60 * 1000;
+const PUBLIC_COLLECTIONS_TTL_MS = 10 * 60 * 1000;
+const PUBLIC_REQUESTS_TTL_MS = 3 * 60 * 1000;
+const PUBLIC_DEVELOPER_TTL_MS = 10 * 60 * 1000;
+const USER_COLLECTIONS_TTL_MS = 5 * 60 * 1000;
+
+const userCollectionsCache = new ScopedMemoryCache<UserCustomCollection[]>(16);
+
+export function invalidateUserCollectionsCache(userId?: string): void {
+  userCollectionsCache.invalidate(userId);
+}
 
 function stripUndefined<T extends Record<string, unknown>>(obj: T): T {
   const out: Record<string, unknown> = {};
@@ -250,15 +259,24 @@ export const communityRepo = {
     }
   },
 
-  async fetchUserCollections(userId: string): Promise<UserCustomCollection[]> {
+  async fetchUserCollections(userId: string, options?: { bypassCache?: boolean }): Promise<UserCustomCollection[]> {
     const path = `user_collections/${userId}/lists`;
+    if (!options?.bypassCache) {
+      const cached = userCollectionsCache.get(userId);
+      if (cached !== null) {
+        recordFirebaseCacheHit('user_collections');
+        return cached;
+      }
+    }
     const started = performance.now();
     try {
       const snap = await getDocs(query(collection(firebaseDb, path), limit(30)));
       recordFirebaseRead('user_collections', snap.size, performance.now() - started);
-      return snap.docs
+      const list = snap.docs
         .map((d) => ({ id: d.id, ...(d.data() as Omit<UserCustomCollection, 'id'>) }))
         .sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt));
+      userCollectionsCache.set(userId, list, USER_COLLECTIONS_TTL_MS);
+      return list;
     } catch (error) {
       recordFirebaseError('user_collections', 'list', error);
       return [];
@@ -279,6 +297,7 @@ export const communityRepo = {
         }),
       );
       recordFirebaseWrite('user_collections', performance.now() - started);
+      userCollectionsCache.invalidate(item.userId);
     } catch (error) {
       recordFirebaseError('user_collections', 'write', error);
       handleFirestoreError(error, OperationType.WRITE, path);
@@ -291,6 +310,7 @@ export const communityRepo = {
     try {
       await deleteDoc(doc(firebaseDb, 'user_collections', userId, 'lists', listId));
       recordFirebaseWrite('user_collections', performance.now() - started);
+      userCollectionsCache.invalidate(userId);
     } catch (error) {
       recordFirebaseError('user_collections', 'delete', error);
       handleFirestoreError(error, OperationType.DELETE, path);
@@ -298,27 +318,38 @@ export const communityRepo = {
   },
 
   async fetchPublicDeveloper(uid: string): Promise<PublicDeveloperSummary | null> {
-    try {
-      const snap = await getDoc(doc(firebaseDb, 'publicDevelopers', uid));
-      if (!snap.exists()) return null;
-      const data = snap.data() as Record<string, unknown>;
-      return {
-        uid,
-        displayName: typeof data.displayName === 'string' ? data.displayName : undefined,
-        studioName: typeof data.studioName === 'string' ? data.studioName : undefined,
-        shortBio: typeof data.shortBio === 'string' ? data.shortBio : undefined,
-        fullDescription: typeof data.fullDescription === 'string' ? data.fullDescription : undefined,
-        websiteUrl: typeof data.websiteUrl === 'string' ? data.websiteUrl : undefined,
-        profilePictureUrl: typeof data.profilePictureUrl === 'string' ? data.profilePictureUrl : undefined,
-        bannerImageUrl: typeof data.bannerImageUrl === 'string' ? data.bannerImageUrl : undefined,
-        country: typeof data.country === 'string' ? data.country : undefined,
-        developerType:
-          data.developerType === 'organization' || data.developerType === 'individual'
-            ? data.developerType
-            : undefined,
-      };
-    } catch {
-      return null;
-    }
+    const path = 'publicDevelopers';
+    return fetchWithPublicCache(
+      `public_dev_${uid}`,
+      PUBLIC_DEVELOPER_TTL_MS,
+      async () => {
+        const started = performance.now();
+        try {
+          const snap = await getDoc(doc(firebaseDb, 'publicDevelopers', uid));
+          recordFirebaseRead(path, snap.exists() ? 1 : 0, performance.now() - started);
+          if (!snap.exists()) return null;
+          const data = snap.data() as Record<string, unknown>;
+          return {
+            uid,
+            displayName: typeof data.displayName === 'string' ? data.displayName : undefined,
+            studioName: typeof data.studioName === 'string' ? data.studioName : undefined,
+            shortBio: typeof data.shortBio === 'string' ? data.shortBio : undefined,
+            fullDescription: typeof data.fullDescription === 'string' ? data.fullDescription : undefined,
+            websiteUrl: typeof data.websiteUrl === 'string' ? data.websiteUrl : undefined,
+            profilePictureUrl: typeof data.profilePictureUrl === 'string' ? data.profilePictureUrl : undefined,
+            bannerImageUrl: typeof data.bannerImageUrl === 'string' ? data.bannerImageUrl : undefined,
+            country: typeof data.country === 'string' ? data.country : undefined,
+            developerType:
+              data.developerType === 'organization' || data.developerType === 'individual'
+                ? data.developerType
+                : undefined,
+          };
+        } catch (error) {
+          recordFirebaseError(path, 'get', error);
+          return null;
+        }
+      },
+      { onHit: () => recordFirebaseCacheHit(path) },
+    );
   },
 };

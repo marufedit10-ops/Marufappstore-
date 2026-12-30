@@ -11,6 +11,10 @@ test('isAllowedPublicCacheKey blocks private/PII prefixes and allows public cata
   assert.equal(isAllowedPublicCacheKey('published_apps_v1'), true);
   assert.equal(isAllowedPublicCacheKey('platform_settings'), true);
   assert.equal(isAllowedPublicCacheKey('promo_packages'), true);
+  assert.equal(isAllowedPublicCacheKey('app_reviews_app1'), true);
+  assert.equal(isAllowedPublicCacheKey('app_versions_app1'), true);
+  assert.equal(isAllowedPublicCacheKey('public_dev_u1'), true);
+  assert.equal(isAllowedPublicCacheKey('dev_private_u1'), false);
   assert.equal(isAllowedPublicCacheKey('users_profile'), false);
   assert.equal(isAllowedPublicCacheKey('wishlists_123'), false);
   assert.equal(isAllowedPublicCacheKey('payments_admin'), false);

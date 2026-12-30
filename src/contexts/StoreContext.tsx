@@ -42,7 +42,13 @@ import type {
 } from '../types/user';
 import { firebaseAuth } from '../config/firebase';
 import { firestoreRepo } from '../services/storeRepository';
+import { invalidateUserCollectionsCache } from '../services/communityRepository';
 import { invalidateAllPublicCaches } from '../utils/publicCache';
+import {
+  areValuesEqual,
+  computeStoreAuthKey,
+  consumeCooldown,
+} from '../utils/quotaOptimizer';
 import {
   buildUserDataExport,
   clearAllLocalUserActivity,
@@ -64,8 +70,10 @@ import {
 import { computeSearchTokens } from '../utils/intelligentSearch';
 import {
   formatFirestoreErrorMessage,
+  sanitizeExternalDownloadForFirestore,
   sanitizePendingChangesForFirestore,
   sanitizeSettingsForFirestore,
+  sanitizeVersionInfoForFirestore,
 } from '../utils/firestoreSanitizer';
 import { sanitizeAuditMetadata } from '../utils/securityAudit';
 import {
@@ -140,10 +148,13 @@ export interface ProposeUpdateInput {
 
 export interface UpdateAppAdminInput {
   name: string;
+  packageName?: string;
+  slug?: string;
   shortDescription: string;
   fullDescription: string;
   categorySlug: string;
   appType?: 'app' | 'game';
+  iconGlyph?: string;
   iconUrl?: string;
   heroImage?: string;
   screenshots: string[];
@@ -151,11 +162,22 @@ export interface UpdateAppAdminInput {
   privacyPolicyUrl?: string;
   sourceLabel?: string;
   sourceType?: ExternalSourceType;
+  authorizationNote?: string;
+  linkHealth?: 'ok' | 'reported' | 'dead';
   versionName: string;
   versionCode: number;
   fileSizeLabel: string;
   minAndroid: string;
   changelog: string;
+  sha256?: string;
+  tags?: string[];
+  permissionsSummary?: string[];
+  developerName?: string;
+  developerVerified?: boolean;
+  status?: AppListing['status'];
+  visible?: boolean;
+  featured?: boolean;
+  trending?: boolean;
   ageRating?: string;
   sizeVerified?: boolean;
   featuredRank?: number | null;
@@ -166,6 +188,9 @@ export interface UpdateAppAdminInput {
 
 interface StoreContextValue {
   loadingData: boolean;
+  loadingAdminData: boolean;
+  adminDataLoaded: boolean;
+  ensureAdminDataLoaded: (force?: boolean) => Promise<void>;
   users: UserProfile[];
   myDeveloperProfile: DeveloperRecord | null;
   developers: DeveloperRecord[];
@@ -191,7 +216,7 @@ interface StoreContextValue {
   setAppScheduledPublishAdmin: (appId: string, scheduledPublishAt: string | null) => void;
   loadReviewsForApp: (appId: string, force?: boolean) => Promise<void>;
   loadVersionsForApp: (appId: string, force?: boolean) => Promise<void>;
-  loadAllReviewsAdmin: () => Promise<void>;
+  loadAllReviewsAdmin: (force?: boolean) => Promise<void>;
   loadMoreApps: () => Promise<void>;
   refreshAll: () => Promise<void>;
   seedSampleCatalog: () => Promise<{ ok: boolean; count?: number; error?: string }>;
@@ -232,7 +257,10 @@ interface StoreContextValue {
     appId: string,
     input: SubmitAppInput & { submitForReview: boolean },
   ) => Promise<{ ok: boolean; error?: string }>;
-  updateAppAdmin: (appId: string, input: UpdateAppAdminInput) => Promise<{ ok: boolean; error?: string }>;
+  updateAppAdmin: (
+    appId: string,
+    input: UpdateAppAdminInput,
+  ) => Promise<{ ok: boolean; error?: string; app?: AppListing }>;
   proposeAppUpdate: (input: ProposeUpdateInput) => Promise<{ ok: boolean; error?: string }>;
   approveAppOrUpdate: (appId: string) => Promise<{ ok: boolean; error?: string }>;
   requestAppChangesAdmin: (appId: string, note: string) => Promise<{ ok: boolean; error?: string }>;
@@ -313,6 +341,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const { user, authReady, refreshProfile } = useAuth();
 
   const [loadingData, setLoadingData] = useState(true);
+  const [loadingAdminData, setLoadingAdminData] = useState(false);
+  const [adminDataLoaded, setAdminDataLoaded] = useState(false);
   const [users, setUsers] = useState<UserProfile[]>([]);
   const [myDeveloperProfile, setMyDeveloperProfile] = useState<DeveloperRecord | null>(null);
   const [developers, setDevelopers] = useState<DeveloperRecord[]>([]);
@@ -332,72 +362,35 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const [loadingMoreApps, setLoadingMoreApps] = useState(false);
   const [settings, setSettings] = useState<PlatformSettings>(DEFAULT_SETTINGS);
 
+  const userRef = useRef<UserProfile | null>(user);
+  userRef.current = user;
+  const appsRef = useRef<AppListing[]>(apps);
+  appsRef.current = apps;
+  const authIdentityKey = computeStoreAuthKey(user);
+
   const appsCursorRef = useRef<QueryDocumentSnapshot<DocumentData> | null>(null);
   const loadedReviewsAtRef = useRef<Map<string, number>>(new Map());
   const loadedVersionsAtRef = useRef<Map<string, number>>(new Map());
+  const loadedAllReviewsAtRef = useRef<number>(0);
   const lastDownloadClickRef = useRef<Map<string, number>>(new Map());
+  const adminLoadedAtRef = useRef<number>(0);
+  const adminLoadPromiseRef = useRef<Promise<void> | null>(null);
 
-  const loadData = useCallback(async (bypassCache = false) => {
-    setLoadingData(true);
-    try {
-      const [remoteSettings, pubApps, remoteNotifs] = await Promise.all([
-        firestoreRepo.fetchSettings({ bypassCache }),
-        firestoreRepo.fetchPublishedApps({ bypassCache }),
-        firestoreRepo.fetchNotifications({ bypassCache }),
-      ]);
-      setHasMoreApps(pubApps.length >= 24);
-      appsCursorRef.current = null;
-      setSettings(remoteSettings);
-      setNotifications(remoteNotifs);
+  const ADMIN_DATA_TTL_MS = 5 * 60 * 1000;
 
-      if (!user) {
-        setApps(pubApps);
-        setUsers([]);
-        setMyDeveloperProfile(null);
-        setDevelopers([]);
-        setAppSubmissions([]);
-        setDeveloperApplications([]);
-        setReports([]);
-        setAuditLogs([]);
-        setDataRequests([]);
-        setDownloadLogs([]);
-        setAllDownloadLogs([]);
-        try {
-          const raw = localStorage.getItem(GUEST_WISHLIST_KEY);
-          setWishlists({ guest: raw ? (JSON.parse(raw) as WishlistItem[]) : [] });
-        } catch {
-          setWishlists({ guest: [] });
-        }
-        return;
-      }
+  const ensureAdminDataLoaded = useCallback(async (force = false) => {
+    const activeUser = userRef.current;
+    if (!activeUser || activeUser.role !== 'admin') return;
+    if (!force && adminLoadedAtRef.current > 0 && Date.now() - adminLoadedAtRef.current < ADMIN_DATA_TTL_MS) {
+      return;
+    }
+    if (adminLoadPromiseRef.current) {
+      return adminLoadPromiseRef.current;
+    }
 
-      if (user.privacySettings) {
-        saveUserPreferences({
-          ...loadUserPreferences(),
-          profileVisibility: user.privacySettings.profileVisibility,
-          personalizedRecommendations: user.privacySettings.personalizedRecommendations,
-          saveSearchHistory: user.privacySettings.saveSearchHistory,
-          trackRecentlyViewed: user.privacySettings.trackRecentlyViewed,
-          notificationsEnabled: user.privacySettings.notificationsEnabled,
-          appUpdateNotifications: user.privacySettings.appUpdateNotifications,
-          analyticsConsent: user.privacySettings.analyticsConsent,
-          dataSharingOptIn: user.privacySettings.dataSharingOptIn,
-        });
-      }
-
-      const [myWishlist, myLogs, myDevRec, myDevApp] = await Promise.all([
-        firestoreRepo.fetchUserWishlist(user.uid).catch(() => []),
-        firestoreRepo.fetchUserDownloadLogs(user.uid).catch(() => []),
-        firestoreRepo.fetchDeveloperProfile(user.uid).catch(() => null),
-        user.role === 'user'
-          ? firestoreRepo.fetchMyDeveloperApplication(user.uid).catch(() => null)
-          : Promise.resolve(null),
-      ]);
-      setWishlists((prev) => ({ ...prev, [user.uid]: myWishlist }));
-      setDownloadLogs(myLogs);
-      setMyDeveloperProfile(myDevRec);
-
-      if (user.role === 'admin') {
+    const promise = (async () => {
+      setLoadingAdminData(true);
+      try {
         const [allApps, adminData, globalDlLogs, allDataReqs] = await Promise.all([
           firestoreRepo.fetchAllAppsAdmin(),
           firestoreRepo.fetchAdminCollections(),
@@ -414,22 +407,125 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         setAuditLogs(adminData.auditLogs);
         setAllDownloadLogs(globalDlLogs);
         setDataRequests(allDataReqs);
-      } else if (user.role === 'developer') {
+        adminLoadedAtRef.current = Date.now();
+        setAdminDataLoaded(true);
+      } catch {
+        // Non-fatal; repository records error telemetry
+      } finally {
+        setLoadingAdminData(false);
+        adminLoadPromiseRef.current = null;
+      }
+    })();
+
+    adminLoadPromiseRef.current = promise;
+    return promise;
+  }, []);
+
+  const loadData = useCallback(async (bypassCache = false) => {
+    const activeUser = userRef.current;
+    setLoadingData(true);
+    try {
+      const isInitialAdminRoute =
+        activeUser?.role === 'admin' &&
+        typeof window !== 'undefined' &&
+        window.location.pathname.startsWith('/admin');
+
+      const [remoteSettings, pubApps, remoteNotifs] = await Promise.all([
+        firestoreRepo.fetchSettings({ bypassCache }),
+        isInitialAdminRoute
+          ? Promise.resolve<AppListing[]>([])
+          : firestoreRepo.fetchPublishedApps({ bypassCache }),
+        firestoreRepo.fetchNotifications({ bypassCache }),
+      ]);
+      if (!isInitialAdminRoute) {
+        setHasMoreApps(pubApps.length >= 24);
+      }
+      appsCursorRef.current = null;
+      setSettings(remoteSettings);
+      setNotifications(remoteNotifs);
+
+      if (!activeUser) {
+        setApps(pubApps);
+        setUsers([]);
+        setMyDeveloperProfile(null);
+        setDevelopers([]);
+        setAppSubmissions([]);
+        setDeveloperApplications([]);
+        setReports([]);
+        setAuditLogs([]);
+        setDataRequests([]);
+        setDownloadLogs([]);
+        setAllDownloadLogs([]);
+        setAdminDataLoaded(false);
+        adminLoadedAtRef.current = 0;
+        try {
+          const raw = localStorage.getItem(GUEST_WISHLIST_KEY);
+          setWishlists({ guest: raw ? (JSON.parse(raw) as WishlistItem[]) : [] });
+        } catch {
+          setWishlists({ guest: [] });
+        }
+        return;
+      }
+
+      if (activeUser.privacySettings) {
+        saveUserPreferences({
+          ...loadUserPreferences(),
+          profileVisibility: activeUser.privacySettings.profileVisibility,
+          personalizedRecommendations: activeUser.privacySettings.personalizedRecommendations,
+          saveSearchHistory: activeUser.privacySettings.saveSearchHistory,
+          trackRecentlyViewed: activeUser.privacySettings.trackRecentlyViewed,
+          notificationsEnabled: activeUser.privacySettings.notificationsEnabled,
+          appUpdateNotifications: activeUser.privacySettings.appUpdateNotifications,
+          analyticsConsent: activeUser.privacySettings.analyticsConsent,
+          dataSharingOptIn: activeUser.privacySettings.dataSharingOptIn,
+        });
+      }
+
+      const shouldReadDevProfile =
+        activeUser.role === 'developer' ||
+        activeUser.role === 'admin' ||
+        activeUser.developerStatus !== 'none';
+      const shouldReadDevApplication =
+        activeUser.role === 'user' && activeUser.developerStatus === 'pending';
+
+      const [myWishlist, myLogs, myDevRec, myDevApp] = await Promise.all([
+        firestoreRepo.fetchUserWishlist(activeUser.uid).catch(() => []),
+        firestoreRepo.fetchUserDownloadLogs(activeUser.uid).catch(() => []),
+        shouldReadDevProfile
+          ? firestoreRepo.fetchDeveloperProfile(activeUser.uid).catch(() => null)
+          : Promise.resolve(null),
+        shouldReadDevApplication
+          ? firestoreRepo.fetchMyDeveloperApplication(activeUser.uid).catch(() => null)
+          : Promise.resolve(null),
+      ]);
+      setWishlists((prev) => ({ ...prev, [activeUser.uid]: myWishlist }));
+      setDownloadLogs(myLogs);
+      setMyDeveloperProfile(myDevRec);
+
+      if (activeUser.role === 'admin') {
+        if (isInitialAdminRoute) {
+          await ensureAdminDataLoaded(bypassCache);
+        } else {
+          // On storefront routes, keep initial admin footprint identical to lightweight public reads
+          // until /admin is actually opened.
+          setApps(pubApps);
+        }
+      } else if (activeUser.role === 'developer') {
         let devAppsFailed = false;
         const [devApps, devSubs, myReqs] = await Promise.all([
-          firestoreRepo.fetchDeveloperApps(user.uid).catch(() => {
+          firestoreRepo.fetchDeveloperApps(activeUser.uid).catch(() => {
             devAppsFailed = true;
             return [] as AppListing[];
           }),
-          firestoreRepo.fetchDeveloperSubmissions(user.uid).catch(() => []),
-          firestoreRepo.fetchMyDataRequests(user.uid).catch(() => []),
+          firestoreRepo.fetchDeveloperSubmissions(activeUser.uid).catch(() => []),
+          firestoreRepo.fetchMyDataRequests(activeUser.uid).catch(() => []),
         ]);
         setApps((prev) => {
           const merged = new Map<string, AppListing>();
           pubApps.forEach((a) => merged.set(a.id, a));
           if (devAppsFailed) {
             // Preserve previously loaded developer-owned listings on transient read failure
-            prev.filter((a) => a.developerId === user.uid).forEach((a) => merged.set(a.id, a));
+            prev.filter((a) => a.developerId === activeUser.uid).forEach((a) => merged.set(a.id, a));
           } else {
             devApps.forEach((a) => merged.set(a.id, a));
           }
@@ -440,7 +536,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         setDataRequests(myReqs);
         setAllDownloadLogs([]);
       } else {
-        const myReqs = await firestoreRepo.fetchMyDataRequests(user.uid).catch(() => []);
+        const myReqs = await firestoreRepo.fetchMyDataRequests(activeUser.uid).catch(() => []);
         setApps(pubApps);
         setDevelopers([]);
         setAppSubmissions([]);
@@ -453,20 +549,26 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     } finally {
       setLoadingData(false);
     }
-  }, [user]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [authIdentityKey, ensureAdminDataLoaded]);
 
   useEffect(() => {
     if (!authReady) return;
+    adminLoadedAtRef.current = 0;
+    setAdminDataLoaded(false);
+    invalidateUserCollectionsCache();
     void loadData();
   }, [authReady, loadData]);
 
-  const DETAIL_TTL_MS = 2 * 60 * 1000;
+  const DETAIL_TTL_MS = 5 * 60 * 1000;
 
   const loadReviewsForApp = useCallback(async (appId: string, force = false) => {
     const lastLoaded = loadedReviewsAtRef.current.get(appId) || 0;
     if (!force && Date.now() - lastLoaded < DETAIL_TTL_MS) return;
+    const targetApp = appsRef.current.find((a) => a.id === appId);
+    const bypassCache = force || (targetApp ? targetApp.status !== 'published' : false);
     try {
-      const appReviews = await firestoreRepo.fetchAppReviews(appId);
+      const appReviews = await firestoreRepo.fetchAppReviews(appId, { bypassCache });
       loadedReviewsAtRef.current.set(appId, Date.now());
       setReviews((prev) => [
         ...prev.filter((r) => r.appId !== appId),
@@ -480,8 +582,10 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const loadVersionsForApp = useCallback(async (appId: string, force = false) => {
     const lastLoaded = loadedVersionsAtRef.current.get(appId) || 0;
     if (!force && Date.now() - lastLoaded < DETAIL_TTL_MS) return;
+    const targetApp = appsRef.current.find((a) => a.id === appId);
+    const bypassCache = force || (targetApp ? targetApp.status !== 'published' : false);
     try {
-      const history = await firestoreRepo.fetchAppVersions(appId);
+      const history = await firestoreRepo.fetchAppVersions(appId, { bypassCache });
       loadedVersionsAtRef.current.set(appId, Date.now());
       setAppVersions((prev) => ({
         ...prev,
@@ -493,7 +597,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const loadMoreApps = useCallback(async () => {
-    if (loadingMoreApps || !hasMoreApps || user?.role === 'admin') return;
+    if (loadingMoreApps || !hasMoreApps || (user?.role === 'admin' && adminDataLoaded)) return;
     setLoadingMoreApps(true);
     try {
       const page = await firestoreRepo.fetchPublishedAppsPage(12, appsCursorRef.current);
@@ -510,28 +614,44 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     } finally {
       setLoadingMoreApps(false);
     }
-  }, [hasMoreApps, loadingMoreApps, user?.role]);
+  }, [adminDataLoaded, hasMoreApps, loadingMoreApps, user?.role]);
 
-  const loadAllReviewsAdmin = useCallback(async () => {
-    if (user?.role !== 'admin') return;
-    try {
-      const candidateIds = apps.slice(0, 12).map((a) => a.id);
-      if (candidateIds.length === 0) return;
-      const allReviews = await firestoreRepo.fetchAllReviewsAdmin(candidateIds);
-      const now = Date.now();
-      candidateIds.forEach((id) => loadedReviewsAtRef.current.set(id, now));
-      setReviews(allReviews);
-    } catch {
-      // Ignore transient review read failures
-    }
-  }, [apps, user]);
+  const loadAllReviewsAdmin = useCallback(
+    async (force = false) => {
+      if (userRef.current?.role !== 'admin') return;
+      if (!force && loadedAllReviewsAtRef.current > 0 && Date.now() - loadedAllReviewsAtRef.current < DETAIL_TTL_MS) {
+        return;
+      }
+      try {
+        const candidateIds = appsRef.current.slice(0, 12).map((a) => a.id);
+        if (candidateIds.length === 0) return;
+        const allReviews = await firestoreRepo.fetchAllReviewsAdmin(candidateIds);
+        const now = Date.now();
+        loadedAllReviewsAtRef.current = now;
+        candidateIds.forEach((id) => loadedReviewsAtRef.current.set(id, now));
+        setReviews(allReviews);
+      } catch {
+        // Ignore transient review read failures
+      }
+    },
+    [],
+  );
 
   const refreshAll = useCallback(async () => {
     invalidateAllPublicCaches();
+    invalidateUserCollectionsCache();
     loadedReviewsAtRef.current.clear();
     loadedVersionsAtRef.current.clear();
+    loadedAllReviewsAtRef.current = 0;
+    adminLoadedAtRef.current = 0;
     await loadData(true);
-  }, [loadData]);
+    if (
+      userRef.current?.role === 'admin' &&
+      (typeof window === 'undefined' || !window.location.pathname.startsWith('/admin'))
+    ) {
+      await ensureAdminDataLoaded(true);
+    }
+  }, [ensureAdminDataLoaded, loadData]);
 
   const makeAudit = useCallback(
     (
@@ -610,11 +730,17 @@ export function StoreProvider({ children }: { children: ReactNode }) {
 
   const recordDownloadClick = useCallback(
     (app: AppListing) => {
-      // 15-second per-app cooldown to prevent duplicate counter/log writes on rapid taps.
+      // 30-second per-app cooldown across sessionStorage + memory to prevent duplicate counter/log writes.
       const nowMs = Date.now();
-      const prevMs = lastDownloadClickRef.current.get(app.id) || 0;
-      if (nowMs - prevMs < 15_000) return;
-      lastDownloadClickRef.current.set(app.id, nowMs);
+      if (
+        !consumeCooldown(`maruf_dl_cd_${app.id}`, 30_000, {
+          nowMs,
+          storage: 'session',
+          memoryMap: lastDownloadClickRef.current,
+        })
+      ) {
+        return;
+      }
 
       const entry: DownloadLogEntry = {
         id: `dl-${nowMs}-${Math.floor(Math.random() * 1000)}`,
@@ -633,8 +759,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       if (user?.role === 'admin') {
         setAllDownloadLogs((prev) => [entry, ...prev].slice(0, 500));
       }
-      void firestoreRepo.incrementAppClick(app.id).catch(() => {});
-      void firestoreRepo.logDownload(entry).catch(() => {});
+      void firestoreRepo.recordDownloadClickBatch(app.id, entry).catch(() => {});
     },
     [user],
   );
@@ -856,7 +981,25 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const registerDeveloperProfile = useCallback(
     async (input: DeveloperProfileInput): Promise<{ ok: boolean; error?: string }> => {
       if (!user) return { ok: false, error: 'Sign in first to create a Developer account.' };
-      if (user.developerStatus === 'suspended' || myDeveloperProfile?.status === 'suspended') {
+      const fbUser = firebaseAuth.currentUser;
+      if (fbUser && !fbUser.emailVerified) {
+        await fbUser.reload().catch(() => {});
+      }
+      const isVerified = fbUser ? fbUser.emailVerified : Boolean(user.emailVerified);
+      if (!isVerified) {
+        return {
+          ok: false,
+          error:
+            'Verify your email address first before activating a Developer account. Click the verification link in your inbox, then tap Refresh Verification Status.',
+        };
+      }
+      if (fbUser && !user.emailVerified) {
+        await fbUser.getIdToken(true).catch(() => {});
+      }
+
+      const existingDev =
+        myDeveloperProfile ?? (await firestoreRepo.fetchDeveloperProfile(user.uid));
+      if (user.developerStatus === 'suspended' || existingDev?.status === 'suspended') {
         return { ok: false, error: 'Your developer account is currently suspended by administrators.' };
       }
       const checked = validateDeveloperProfileInput(input);
@@ -866,13 +1009,15 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       const record: DeveloperRecord = {
         uid: user.uid,
         ...checked.clean,
-        status: 'active',
-        submissionRestricted: false,
-        createdAt: myDeveloperProfile?.createdAt || now,
+        status: existingDev?.status || 'active',
+        submissionRestricted: existingDev ? Boolean(existingDev.submissionRestricted) : false,
+        ...(existingDev?.restrictionReason ? { restrictionReason: existingDev.restrictionReason } : {}),
+        createdAt: existingDev?.createdAt || now,
         updatedAt: now,
       };
       const updatedUser: UserProfile = {
         ...user,
+        emailVerified: isVerified,
         role: user.role === 'admin' ? 'admin' : 'developer',
         developerStatus: 'approved',
         developerProfile: {
@@ -895,7 +1040,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       } catch (err) {
         return {
           ok: false,
-          error: err instanceof Error ? err.message : 'Unable to complete developer registration.',
+          error: formatStoreError(err, 'Unable to complete developer registration.', user.role),
         };
       }
     },
@@ -905,7 +1050,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const updateDeveloperProfile = useCallback(
     async (input: DeveloperProfileInput): Promise<{ ok: boolean; error?: string }> => {
       if (!user) return { ok: false, error: 'Sign in required.' };
-      if (user.developerStatus === 'suspended' || myDeveloperProfile?.status === 'suspended') {
+      const existingDev =
+        myDeveloperProfile ?? (await firestoreRepo.fetchDeveloperProfile(user.uid));
+      if (user.developerStatus === 'suspended' || existingDev?.status === 'suspended') {
         return { ok: false, error: 'Suspended developer accounts cannot edit their profile.' };
       }
       const checked = validateDeveloperProfileInput(input);
@@ -915,10 +1062,10 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       const record: DeveloperRecord = {
         uid: user.uid,
         ...checked.clean,
-        status: myDeveloperProfile?.status || 'active',
-        submissionRestricted: Boolean(myDeveloperProfile?.submissionRestricted),
-        restrictionReason: myDeveloperProfile?.restrictionReason,
-        createdAt: myDeveloperProfile?.createdAt || now,
+        status: existingDev?.status || 'active',
+        submissionRestricted: Boolean(existingDev?.submissionRestricted),
+        ...(existingDev?.restrictionReason ? { restrictionReason: existingDev.restrictionReason } : {}),
+        createdAt: existingDev?.createdAt || now,
         updatedAt: now,
       };
       const updatedUser: UserProfile = {
@@ -943,7 +1090,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       } catch (err) {
         return {
           ok: false,
-          error: err instanceof Error ? err.message : 'Unable to save developer profile.',
+          error: formatStoreError(err, 'Unable to save developer profile.', user.role),
         };
       }
     },
@@ -1164,7 +1311,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         externalUrl: newApp.externalDownload.url,
         status: isDraft ? 'draft' : nextStatus === 'published' ? 'approved' : 'pending_review',
         submittedAt: now,
-        ...(nextStatus === 'published' ? { reviewedBy: user.displayName, reviewedAt: now } : {}),
+        ...(nextStatus === 'published'
+          ? { reviewedBy: (user.displayName || 'Admin').trim().slice(0, 120) || 'Admin', reviewedAt: now }
+          : {}),
       };
 
       // Persist sequentially: saveApp MUST succeed before saveAppSubmission (rules check exists(/apps/{appId}))
@@ -1230,9 +1379,6 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       if (!target) return { ok: false, error: 'App not found.' };
       if (user.role !== 'admin' && target.developerId !== user.uid) {
         return { ok: false, error: 'You can only edit your own submissions.' };
-      }
-      if (!['draft', 'pending_review', 'changes_requested', 'rejected'].includes(target.status)) {
-        return { ok: false, error: 'Published apps must submit version/link updates via App Updates.' };
       }
       if (user.role !== 'admin') {
         if (myDeveloperProfile?.status === 'suspended' || user.developerStatus === 'suspended') {
@@ -1316,7 +1462,11 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       }
 
       const now = new Date().toISOString();
-      const nextStatus: AppListing['status'] = input.submitForReview ? 'pending_review' : 'draft';
+      const isAlreadyPublished = target.status === 'published';
+      const nextStatus: AppListing['status'] = isAlreadyPublished
+        ? (user.role === 'admin' ? (input.submitForReview ? 'published' : 'draft') : 'published')
+        : (input.submitForReview ? (user.role === 'admin' ? 'published' : 'pending_review') : 'draft');
+
       const rawEditDevName = (
         myDeveloperProfile?.displayName ||
         user.developerProfile?.studioName ||
@@ -1329,62 +1479,216 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         : Math.max(1, target.currentVersion.versionCode);
       const safeEditGlyph = (input.iconGlyph || target.iconGlyph || 'layers').trim().slice(0, 40);
 
-      const patchFields: Record<string, unknown> = {
+      // If developer is updating a published app and is NOT an admin, stage ALL edits into pendingChanges for review
+      if (isAlreadyPublished && user.role !== 'admin') {
+        const cleanTags = input.tags.map((t) => t.trim()).filter(Boolean).slice(0, 10);
+        const cleanPermissions =
+          input.permissionsSummary.filter((p) => p.trim()).length > 0
+            ? input.permissionsSummary.map((p) => p.trim()).filter(Boolean).slice(0, 20)
+            : target.permissionsSummary.slice(0, 20);
+        const pendingChanges = sanitizePendingChangesForFirestore(
+          {
+            name: input.name.trim().slice(0, 80),
+            packageName: input.packageName.trim().slice(0, 140),
+            appType: input.appType || target.appType,
+            categorySlug: input.categorySlug.trim().slice(0, 40),
+            iconGlyph: safeEditGlyph.length >= 2 ? safeEditGlyph : 'layers',
+            tags: cleanTags,
+            permissionsSummary: cleanPermissions,
+            minAndroid: (input.minAndroid.trim() || target.currentVersion.minAndroid || 'Android 8+').slice(0, 40),
+            ...(input.ageRating?.trim() ? { ageRating: input.ageRating.trim().slice(0, 20) } : {}),
+            sizeVerified: Boolean(input.sizeVerified),
+            authorizationNote: resolvedAuthNote.slice(0, 500),
+            ...(input.alternativeNames && input.alternativeNames.length > 0
+              ? {
+                  alternativeNames: Array.from(
+                    new Set(input.alternativeNames.map((s) => s.trim().slice(0, 80)).filter(Boolean)),
+                  ).slice(0, 20),
+                }
+              : {}),
+            ...(input.searchKeywords && input.searchKeywords.length > 0
+              ? {
+                  searchKeywords: Array.from(
+                    new Set(input.searchKeywords.map((s) => s.trim().slice(0, 50)).filter(Boolean)),
+                  ).slice(0, 30),
+                }
+              : {}),
+            externalDownloadUrl: urlCheck.normalizedUrl,
+            hostDomain: urlCheck.hostDomain.slice(0, 200),
+            sourceLabel: (
+              input.sourceLabel?.trim() ||
+              urlCheck.detected?.sourceLabel ||
+              urlCheck.hostDomain
+            ).slice(0, 120),
+            sourceType:
+              input.sourceType ||
+              urlCheck.detected?.sourceType ||
+              target.externalDownload.sourceType ||
+              'official_site',
+            ...(cleanPrivacyPolicyUrl ? { privacyPolicyUrl: cleanPrivacyPolicyUrl } : {}),
+            ...(cleanIconUrl ? { iconUrl: cleanIconUrl } : {}),
+            ...(cleanHeroImage ? { heroImage: cleanHeroImage } : {}),
+            ...(cleanScreenshots.length > 0 ? { screenshots: cleanScreenshots } : {}),
+            shortDescription: input.shortDescription.trim().slice(0, 160),
+            fullDescription: (input.fullDescription.trim() || input.shortDescription.trim()).slice(0, 3000),
+            versionName: input.versionName.trim().slice(0, 40),
+            versionCode: editVersionCode,
+            fileSizeLabel: (input.fileSizeLabel.trim() || 'Varies').slice(0, 40),
+            changelog: input.changelog.trim().slice(0, 1200),
+            ...(input.sha256?.trim().length === 64
+              ? { sha256: input.sha256.trim().toLowerCase() }
+              : {}),
+            submittedAt: now,
+          },
+          now,
+        );
+
+        try {
+          await firestoreRepo.updateAppFields(appId, {
+            pendingChanges: pendingChanges ?? null,
+            updatedAt: now,
+          });
+        } catch (err) {
+          return {
+            ok: false,
+            error: formatStoreError(err, 'Failed to save proposed updates to database.', user.role),
+          };
+        }
+
+        setApps((prev) =>
+          prev.map((a) => (a.id === appId ? { ...a, pendingChanges: pendingChanges ?? null, updatedAt: now } : a)),
+        );
+
+        if (input.submitForReview) {
+          const sub: AppSubmissionRecord = {
+            id: `sub-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+            appId: target.id,
+            appName: input.name.trim().slice(0, 80),
+            packageName: input.packageName.trim().slice(0, 140),
+            developerId: target.developerId,
+            developerName: devDisplayName,
+            submissionType: 'update',
+            versionName: input.versionName.trim().slice(0, 40),
+            versionCode: editVersionCode,
+            externalUrl: urlCheck.normalizedUrl,
+            status: 'pending_review',
+            submittedAt: now,
+          };
+          try {
+            await firestoreRepo.saveAppSubmission(sub);
+            setAppSubmissions((prev) => [sub, ...prev]);
+          } catch {
+            // Submission log failure non-blocking
+          }
+        }
+
+        return { ok: true };
+      }
+
+      // Full direct update (Admin or non-published developer app)
+      const draftLocal: AppListing = {
+        ...target,
         name: input.name.trim().slice(0, 80),
         packageName: input.packageName.trim().slice(0, 140),
         shortDescription: input.shortDescription.trim().slice(0, 160),
         fullDescription: (input.fullDescription.trim() || input.shortDescription.trim()).slice(0, 3000),
         categorySlug: input.categorySlug.trim().slice(0, 40),
         appType: input.appType || target.appType,
-        tags: input.tags.map((t) => t.trim()).filter(Boolean).slice(0, 6),
+        tags: input.tags.map((t) => t.trim()).filter(Boolean).slice(0, 10),
         iconGlyph: safeEditGlyph.length >= 2 ? safeEditGlyph : 'layers',
-        ...(cleanIconUrl ? { iconUrl: cleanIconUrl } : {}),
-        ...(cleanHeroImage ? { heroImage: cleanHeroImage } : {}),
+        iconUrl: cleanIconUrl,
+        heroImage: cleanHeroImage,
         screenshots: cleanScreenshots,
         developerName: devDisplayName,
-        currentVersion: {
-          ...target.currentVersion,
-          versionName: (input.versionName.trim() || target.currentVersion.versionName).slice(0, 40),
-          versionCode: editVersionCode,
-          fileSizeLabel: (input.fileSizeLabel.trim() || target.currentVersion.fileSizeLabel).slice(0, 40),
-          minAndroid: (input.minAndroid.trim() || target.currentVersion.minAndroid).slice(0, 40),
-          changelog: (input.changelog.trim() || target.currentVersion.changelog).slice(0, 1200),
-          ...(input.sha256?.trim().length === 64 ? { sha256: input.sha256.trim().toLowerCase() } : {}),
-          releasedAt: now,
-        },
-        externalDownload: {
-          ...target.externalDownload,
-          url: urlCheck.normalizedUrl,
-          hostDomain: urlCheck.hostDomain.slice(0, 200),
-          sourceLabel: (
-            input.sourceLabel?.trim() ||
-            urlCheck.detected?.sourceLabel ||
-            urlCheck.hostDomain
-          ).slice(0, 120),
-          sourceType: input.sourceType || urlCheck.detected?.sourceType || target.externalDownload.sourceType,
-          authorizationNote: resolvedAuthNote.slice(0, 500),
-        },
-        ...(cleanPrivacyPolicyUrl ? { privacyPolicyUrl: cleanPrivacyPolicyUrl } : {}),
+        currentVersion: sanitizeVersionInfoForFirestore(
+          {
+            versionName: (input.versionName.trim() || target.currentVersion.versionName || '1.0.0').slice(0, 40),
+            versionCode: editVersionCode,
+            fileSizeLabel: (input.fileSizeLabel.trim() || target.currentVersion.fileSizeLabel || 'Varies').slice(0, 40),
+            minAndroid: (input.minAndroid.trim() || target.currentVersion.minAndroid || 'Android 8+').slice(0, 40),
+            changelog: (input.changelog.trim() || target.currentVersion.changelog || '').slice(0, 1200),
+            ...(input.sha256?.trim().length === 64
+              ? { sha256: input.sha256.trim().toLowerCase() }
+              : target.currentVersion.sha256?.trim().length === 64
+                ? { sha256: target.currentVersion.sha256.trim().toLowerCase() }
+                : {}),
+            releasedAt: now,
+          },
+          now,
+        ),
+        externalDownload: sanitizeExternalDownloadForFirestore(
+          {
+            url: urlCheck.normalizedUrl,
+            hostDomain: urlCheck.hostDomain.slice(0, 200),
+            sourceLabel: (
+              input.sourceLabel?.trim() ||
+              urlCheck.detected?.sourceLabel ||
+              urlCheck.hostDomain
+            ).slice(0, 120),
+            sourceType:
+              input.sourceType ||
+              urlCheck.detected?.sourceType ||
+              target.externalDownload.sourceType ||
+              'official_site',
+            authorizationNote: resolvedAuthNote.slice(0, 500),
+            linkHealth:
+              target.externalDownload.linkHealth === 'ok' ||
+              target.externalDownload.linkHealth === 'reported' ||
+              target.externalDownload.linkHealth === 'dead'
+                ? target.externalDownload.linkHealth
+                : 'ok',
+            lastVerifiedAt:
+              target.externalDownload.lastVerifiedAt?.trim()
+                ? target.externalDownload.lastVerifiedAt.trim().slice(0, 64)
+                : now,
+          },
+          now,
+        ),
+        privacyPolicyUrl: cleanPrivacyPolicyUrl,
         permissionsSummary:
           input.permissionsSummary.filter((p) => p.trim()).length > 0
             ? input.permissionsSummary.map((p) => p.trim()).filter(Boolean).slice(0, 20)
             : target.permissionsSummary.slice(0, 20),
-        ...(input.ageRating?.trim() ? { ageRating: input.ageRating.trim().slice(0, 20) } : {}),
+        ageRating: input.ageRating?.trim().slice(0, 20) || undefined,
         sizeVerified: Boolean(input.sizeVerified),
+        alternativeNames:
+          input.alternativeNames !== undefined
+            ? Array.from(new Set(input.alternativeNames.map((s) => s.trim().slice(0, 80)).filter(Boolean))).slice(0, 20)
+            : target.alternativeNames,
+        searchKeywords:
+          input.searchKeywords !== undefined
+            ? Array.from(new Set(input.searchKeywords.map((s) => s.trim().slice(0, 50)).filter(Boolean))).slice(0, 30)
+            : target.searchKeywords,
         status: nextStatus,
+        publishedAt: nextStatus === 'published' ? (target.publishedAt || now) : null,
         updatedAt: now,
       };
-
-      const draftLocal: AppListing = {
-        ...target,
-        ...(patchFields as Partial<AppListing>),
-      };
       const searchTokens = computeSearchTokens(draftLocal, settings.searchConfig);
-      patchFields.searchTokens = searchTokens;
       const updatedLocal: AppListing = { ...draftLocal, searchTokens };
 
+      // Archive previous version if version name or version code changed on published app
+      if (
+        isAlreadyPublished &&
+        (target.currentVersion.versionName !== updatedLocal.currentVersion.versionName ||
+          target.currentVersion.versionCode !== updatedLocal.currentVersion.versionCode)
+      ) {
+        const archived: AppVersionRecord = {
+          id: `ver-${target.id}-${target.currentVersion.versionCode}-${Date.now()}`,
+          versionName: target.currentVersion.versionName,
+          versionCode: target.currentVersion.versionCode,
+          externalUrl: target.externalDownload.url,
+          hostDomain: target.externalDownload.hostDomain,
+          fileSizeLabel: target.currentVersion.fileSizeLabel,
+          changelog: target.currentVersion.changelog,
+          sha256: target.currentVersion.sha256,
+          status: 'deprecated',
+          createdAt: target.currentVersion.releasedAt || target.updatedAt || now,
+        };
+        void firestoreRepo.saveAppVersion(appId, archived).catch(() => {});
+      }
+
       try {
-        await firestoreRepo.updateAppFields(appId, patchFields);
+        await firestoreRepo.saveApp(updatedLocal);
       } catch (err) {
         return {
           ok: false,
@@ -1394,7 +1698,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
 
       setApps((prev) => prev.map((a) => (a.id === appId ? updatedLocal : a)));
 
-      if (input.submitForReview) {
+      if (input.submitForReview && nextStatus !== 'published') {
         const sub: AppSubmissionRecord = {
           id: `sub-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
           appId: updatedLocal.id,
@@ -1418,6 +1722,26 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         } catch {
           // Primary app update succeeded; history log warning does not roll back listing
         }
+      } else if (nextStatus === 'published') {
+        const log = makeAudit(
+          'app.updated_admin',
+          'app',
+          appId,
+          `${user.displayName || 'Admin'} edited and updated ${updatedLocal.name}.`,
+          {
+            result: 'success',
+            metadata: {
+              version: updatedLocal.currentVersion.versionName,
+              hostDomain: updatedLocal.externalDownload.hostDomain,
+            },
+          },
+        );
+        try {
+          await firestoreRepo.addAuditLog(log);
+          setAuditLogs((prev) => [log, ...prev]);
+        } catch {
+          // Audit log warning non-blocking
+        }
       }
 
       return { ok: true };
@@ -1434,7 +1758,10 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   );
 
   const updateAppAdmin = useCallback(
-    async (appId: string, input: UpdateAppAdminInput): Promise<{ ok: boolean; error?: string }> => {
+    async (
+      appId: string,
+      input: UpdateAppAdminInput,
+    ): Promise<{ ok: boolean; error?: string; app?: AppListing }> => {
       if (user?.role !== 'admin') return { ok: false, error: 'Admin access required.' };
       const target = apps.find((a) => a.id === appId);
       if (!target) return { ok: false, error: 'Listing not found.' };
@@ -1508,6 +1835,48 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         cleanScreenshots.push(scCheck.normalizedUrl);
       }
 
+      let nextPackageName = target.packageName;
+      if (input.packageName !== undefined && input.packageName.trim() !== target.packageName) {
+        const pkgCheck = validatePackageName(input.packageName);
+        if (!pkgCheck.valid) return { ok: false, error: pkgCheck.error };
+        if (input.packageName.trim().length > 140) {
+          return { ok: false, error: 'Package name must be 140 characters or fewer.' };
+        }
+        if (
+          apps.some(
+            (a) =>
+              a.id !== appId && a.packageName.toLowerCase() === input.packageName!.trim().toLowerCase(),
+          )
+        ) {
+          return { ok: false, error: 'Another app in the catalog already uses this package name.' };
+        }
+        nextPackageName = input.packageName.trim().slice(0, 140);
+      }
+
+      let nextSlug = target.slug;
+      if (input.slug !== undefined && input.slug.trim().length > 0) {
+        const candidateSlug = slugify(input.slug.trim()).slice(0, 80);
+        if (!candidateSlug) {
+          return { ok: false, error: 'URL slug must contain letters or numbers.' };
+        }
+        if (apps.some((a) => a.id !== appId && a.slug === candidateSlug)) {
+          return { ok: false, error: 'Another app already uses this URL slug.' };
+        }
+        nextSlug = candidateSlug;
+      }
+
+      let nextSha256 = target.currentVersion.sha256;
+      if (input.sha256 !== undefined) {
+        const trimmedSha = input.sha256.trim();
+        if (trimmedSha.length === 0) {
+          nextSha256 = undefined;
+        } else {
+          const shaCheck = validateSha256(trimmedSha);
+          if (!shaCheck.valid) return { ok: false, error: shaCheck.error };
+          nextSha256 = trimmedSha.toLowerCase();
+        }
+      }
+
       const now = new Date().toISOString();
       const altNames =
         input.alternativeNames !== undefined
@@ -1517,6 +1886,27 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         input.searchKeywords !== undefined
           ? Array.from(new Set(input.searchKeywords.map((s) => s.trim()).filter(Boolean))).slice(0, 30)
           : target.searchKeywords;
+      const nextTags =
+        input.tags !== undefined
+          ? Array.from(new Set(input.tags.map((t) => t.trim()).filter(Boolean))).slice(0, 10)
+          : target.tags;
+      const nextPermissions =
+        input.permissionsSummary !== undefined
+          ? input.permissionsSummary.map((p) => p.trim()).filter(Boolean).slice(0, 20)
+          : target.permissionsSummary;
+      const nextStatus = input.status || target.status;
+      const nextDevName =
+        input.developerName !== undefined && input.developerName.trim().length >= 2
+          ? input.developerName.trim().slice(0, 100)
+          : target.developerName;
+      const nextIconGlyph =
+        input.iconGlyph !== undefined && input.iconGlyph.trim().length >= 2
+          ? input.iconGlyph.trim().slice(0, 40)
+          : target.iconGlyph;
+      const nextAuthNote =
+        input.authorizationNote !== undefined && input.authorizationNote.trim().length >= 8
+          ? input.authorizationNote.trim().slice(0, 500)
+          : target.externalDownload.authorizationNote;
 
       const safeAdminVersionCode = Number.isFinite(input.versionCode)
         ? Math.max(1, Math.floor(input.versionCode))
@@ -1524,14 +1914,23 @@ export function StoreProvider({ children }: { children: ReactNode }) {
 
       const draftUpdated: AppListing = {
         ...target,
+        slug: nextSlug,
+        packageName: nextPackageName,
         name: input.name.trim().slice(0, 80),
         shortDescription: input.shortDescription.trim().slice(0, 160),
         fullDescription: (input.fullDescription.trim() || input.shortDescription.trim()).slice(0, 3000),
         categorySlug: input.categorySlug.trim().slice(0, 40),
         appType: input.appType || target.appType,
+        tags: nextTags,
+        permissionsSummary:
+          nextPermissions.length > 0 ? nextPermissions : ['See publisher page for permissions'],
+        iconGlyph: nextIconGlyph,
         iconUrl: cleanIconUrl,
         heroImage: cleanHeroImage,
         screenshots: cleanScreenshots,
+        developerName: nextDevName,
+        developerVerified:
+          input.developerVerified !== undefined ? Boolean(input.developerVerified) : target.developerVerified,
         currentVersion: {
           ...target.currentVersion,
           versionName: (input.versionName.trim() || target.currentVersion.versionName).slice(0, 40),
@@ -1539,6 +1938,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           fileSizeLabel: (input.fileSizeLabel.trim() || target.currentVersion.fileSizeLabel).slice(0, 40),
           minAndroid: (input.minAndroid.trim() || target.currentVersion.minAndroid).slice(0, 40),
           changelog: (input.changelog.trim() || target.currentVersion.changelog).slice(0, 1200),
+          sha256: nextSha256,
           releasedAt: now,
         },
         externalDownload: {
@@ -1551,13 +1951,27 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             urlCheck.hostDomain
           ).slice(0, 120),
           sourceType: input.sourceType || urlCheck.detected?.sourceType || target.externalDownload.sourceType,
+          authorizationNote: nextAuthNote,
+          linkHealth: input.linkHealth || target.externalDownload.linkHealth,
           lastVerifiedAt: now,
         },
         privacyPolicyUrl: cleanPrivacyPolicyUrl,
         ageRating: input.ageRating?.trim().slice(0, 20) || undefined,
         sizeVerified: Boolean(input.sizeVerified),
+        status: nextStatus,
+        visible: input.visible !== undefined ? Boolean(input.visible) : target.visible,
+        featured: input.featured !== undefined ? Boolean(input.featured) : target.featured,
+        trending: input.trending !== undefined ? Boolean(input.trending) : target.trending,
+        publishedAt:
+          nextStatus === 'published'
+            ? target.publishedAt || now
+            : target.publishedAt,
         featuredRank:
-          typeof input.featuredRank === 'number' ? input.featuredRank : target.featuredRank,
+          input.featuredRank === null
+            ? null
+            : typeof input.featuredRank === 'number'
+              ? input.featuredRank
+              : target.featuredRank,
         scheduledPublishAt:
           input.scheduledPublishAt !== undefined
             ? input.scheduledPublishAt && input.scheduledPublishAt.trim().length > 0
@@ -1578,7 +1992,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       } catch (err) {
         return {
           ok: false,
-          error: formatStoreError(err, 'Could not update listing in database.'),
+          error: formatStoreError(err, 'Could not update listing in database.', user.role),
         };
       }
 
@@ -1636,7 +2050,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         }));
         void firestoreRepo.saveAppVersion(appId, archived).catch(() => {});
       }
-      return { ok: true };
+      return { ok: true, app: updated };
     },
     [
       apps,
@@ -1841,6 +2255,34 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             previousStatus: null,
             rejectionReason: null,
             adminNote: null,
+            name: target.pendingChanges.name || target.name,
+            packageName: target.pendingChanges.packageName || target.packageName,
+            appType: target.pendingChanges.appType || target.appType,
+            categorySlug: target.pendingChanges.categorySlug || target.categorySlug,
+            iconGlyph: target.pendingChanges.iconGlyph || target.iconGlyph,
+            tags:
+              target.pendingChanges.tags && target.pendingChanges.tags.length > 0
+                ? target.pendingChanges.tags
+                : target.tags,
+            permissionsSummary:
+              target.pendingChanges.permissionsSummary && target.pendingChanges.permissionsSummary.length > 0
+                ? target.pendingChanges.permissionsSummary
+                : target.permissionsSummary,
+            ageRating: target.pendingChanges.ageRating || target.ageRating,
+            sizeVerified:
+              target.pendingChanges.sizeVerified !== undefined
+                ? target.pendingChanges.sizeVerified
+                : target.sizeVerified,
+            shortDescription: target.pendingChanges.shortDescription || target.shortDescription,
+            fullDescription: target.pendingChanges.fullDescription || target.fullDescription,
+            alternativeNames:
+              target.pendingChanges.alternativeNames && target.pendingChanges.alternativeNames.length > 0
+                ? target.pendingChanges.alternativeNames
+                : target.alternativeNames,
+            searchKeywords:
+              target.pendingChanges.searchKeywords && target.pendingChanges.searchKeywords.length > 0
+                ? target.pendingChanges.searchKeywords
+                : target.searchKeywords,
             iconUrl: target.pendingChanges.iconUrl || target.iconUrl,
             heroImage: target.pendingChanges.heroImage || target.heroImage,
             screenshots:
@@ -1853,8 +2295,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
               versionName: target.pendingChanges.versionName || target.currentVersion.versionName,
               versionCode: target.pendingChanges.versionCode || target.currentVersion.versionCode,
               fileSizeLabel: target.pendingChanges.fileSizeLabel || target.currentVersion.fileSizeLabel,
+              minAndroid: target.pendingChanges.minAndroid || target.currentVersion.minAndroid,
               changelog: target.pendingChanges.changelog || target.currentVersion.changelog,
-              sha256: target.pendingChanges.sha256,
+              sha256: target.pendingChanges.sha256 || target.currentVersion.sha256,
               releasedAt: now,
             },
             externalDownload: {
@@ -1863,6 +2306,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
               hostDomain: target.pendingChanges.hostDomain || target.externalDownload.hostDomain,
               sourceLabel: target.pendingChanges.sourceLabel || target.externalDownload.sourceLabel,
               sourceType: target.pendingChanges.sourceType || target.externalDownload.sourceType,
+              authorizationNote:
+                target.pendingChanges.authorizationNote || target.externalDownload.authorizationNote,
               linkHealth: 'ok',
               lastVerifiedAt: now,
             },
@@ -1894,7 +2339,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       try {
         await firestoreRepo.saveApp(updated);
       } catch (err) {
-        return { ok: false, error: formatStoreError(err, 'Could not publish app.') };
+        return { ok: false, error: formatStoreError(err, 'Could not publish app.', user.role) };
       }
 
       const approvedNewVersion =
@@ -1991,7 +2436,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       try {
         await firestoreRepo.saveApp(updated);
       } catch (err) {
-        return { ok: false, error: formatStoreError(err, 'Failed to request changes.') };
+        return { ok: false, error: formatStoreError(err, 'Failed to request changes.', user.role) };
       }
 
       const log = makeAudit(
@@ -2037,7 +2482,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       try {
         await firestoreRepo.saveApp(updated);
       } catch (err) {
-        return { ok: false, error: formatStoreError(err, 'Failed to reject app.') };
+        return { ok: false, error: formatStoreError(err, 'Failed to reject app.', user.role) };
       }
 
       const log = makeAudit(
@@ -2064,6 +2509,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       if (user?.role !== 'admin') return { ok: false, error: 'Admin access required.' };
       const target = apps.find((a) => a.id === appId);
       if (!target) return { ok: false, error: 'App not found.' };
+      if (target.status === status && !note?.trim()) return { ok: true };
       const now = new Date().toISOString();
       const updated: AppListing = {
         ...target,
@@ -2086,7 +2532,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       try {
         await firestoreRepo.saveApp(updated);
       } catch (err) {
-        return { ok: false, error: formatStoreError(err, 'Failed to update status.') };
+        return { ok: false, error: formatStoreError(err, 'Failed to update status.', user.role) };
       }
 
       const log = makeAudit(
@@ -2128,7 +2574,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       try {
         await firestoreRepo.saveApp(updated);
       } catch (err) {
-        return { ok: false, error: formatStoreError(err, 'Failed to archive app.') };
+        return { ok: false, error: formatStoreError(err, 'Failed to archive app.', user.role) };
       }
 
       const log = makeAudit(
@@ -2172,7 +2618,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       try {
         await firestoreRepo.saveApp(updated);
       } catch (err) {
-        return { ok: false, error: formatStoreError(err, 'Failed to restore app.') };
+        return { ok: false, error: formatStoreError(err, 'Failed to restore app.', user.role) };
       }
 
       const log = makeAudit(
@@ -2205,6 +2651,12 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       const searchKeywords = Array.from(
         new Set(meta.searchKeywords.map((s) => s.trim().slice(0, 50)).filter(Boolean)),
       ).slice(0, 30);
+      if (
+        areValuesEqual(target.alternativeNames || [], alternativeNames) &&
+        areValuesEqual(target.searchKeywords || [], searchKeywords)
+      ) {
+        return { ok: true };
+      }
       const draft: AppListing = {
         ...target,
         alternativeNames,
@@ -2217,7 +2669,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       try {
         await firestoreRepo.saveApp(updated);
       } catch (err) {
-        return { ok: false, error: formatStoreError(err, 'Failed to save search metadata.') };
+        return { ok: false, error: formatStoreError(err, 'Failed to save search metadata.', user.role) };
       }
 
       const log = makeAudit(
@@ -2271,7 +2723,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     (appId: string, rank: number | null) => {
       if (user?.role !== 'admin') return;
       const target = apps.find((a) => a.id === appId);
-      if (!target) return;
+      if (!target || target.featuredRank === rank) return;
       const updated: AppListing = {
         ...target,
         featuredRank: rank,
@@ -2758,6 +3210,10 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           : '',
       });
 
+      if (areValuesEqual(settings, sanitizedNext)) {
+        return { ok: true };
+      }
+
       try {
         await firestoreRepo.saveSettings(sanitizedNext);
       } catch (err) {
@@ -2787,7 +3243,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       void firestoreRepo.addAuditLog(log).catch(() => {});
       return { ok: true };
     },
-    [makeAudit, user],
+    [makeAudit, settings, user],
   );
 
   const seedSampleCatalog = useCallback(async () => {
@@ -2801,7 +3257,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     } catch (err) {
       return {
         ok: false,
-        error: err instanceof Error ? err.message : 'Unable to seed sample catalog.',
+        error: formatStoreError(err, 'Unable to seed sample catalog.', user.role),
       };
     }
   }, [loadData, user]);
@@ -3105,6 +3561,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const contextValue = useMemo<StoreContextValue>(
     () => ({
       loadingData,
+      loadingAdminData,
+      adminDataLoaded,
+      ensureAdminDataLoaded,
       users,
       myDeveloperProfile,
       developers,
@@ -3178,6 +3637,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     }),
     [
       loadingData,
+      loadingAdminData,
+      adminDataLoaded,
+      ensureAdminDataLoaded,
       users,
       myDeveloperProfile,
       developers,

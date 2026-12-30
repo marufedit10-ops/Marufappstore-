@@ -32,6 +32,7 @@ import {
 } from '../utils/securityAudit';
 
 const ADMIN_EMAIL = 'marufonrage8@gmail.com';
+const ADMIN_AUTH_AUDIT_SESSION_KEY = 'maruf_admin_auth_audit_uid_v1';
 const LOGIN_RATE_LIMITER = createActionRateLimiter(5, 60_000);
 const RESET_RATE_LIMITER = createActionRateLimiter(3, 120_000);
 
@@ -50,6 +51,7 @@ interface AuthContextValue {
   reauthenticateCurrentUser: (password?: string) => Promise<{ ok: boolean; error?: string }>;
   signOut: () => Promise<void>;
   resendVerificationEmail: () => Promise<{ ok: boolean; error?: string }>;
+  refreshEmailVerification: () => Promise<{ ok: boolean; verified: boolean; error?: string }>;
   refreshProfile: (updated: UserProfile) => void;
 }
 
@@ -138,6 +140,18 @@ export function AuthProvider({ children }: { children: ReactNode }) {
             };
             await setDoc(ref, promoted);
             activeProfile = promoted;
+          } else if (fbUser.emailVerified && !data.emailVerified) {
+            const synced: UserProfile = {
+              ...data,
+              emailVerified: true,
+              updatedAt: new Date().toISOString(),
+            };
+            try {
+              await setDoc(ref, synced);
+            } catch {
+              // Non-fatal: keep verified state in memory even if doc update retries later
+            }
+            activeProfile = synced;
           } else {
             activeProfile = data;
           }
@@ -164,9 +178,25 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         }
         setUser(activeProfile);
 
-        // Track admin sign-in events once per session start
-        if (activeProfile.role === 'admin' && loggedAdminSessionUidRef.current !== fbUser.uid) {
+        // Track admin sign-in events once per browser session (prevents duplicate writes on page reloads)
+        let alreadyLoggedThisSession = loggedAdminSessionUidRef.current === fbUser.uid;
+        if (!alreadyLoggedThisSession && typeof window !== 'undefined') {
+          try {
+            alreadyLoggedThisSession =
+              window.sessionStorage.getItem(ADMIN_AUTH_AUDIT_SESSION_KEY) === fbUser.uid;
+          } catch {
+            alreadyLoggedThisSession = false;
+          }
+        }
+        if (activeProfile.role === 'admin' && !alreadyLoggedThisSession) {
           loggedAdminSessionUidRef.current = fbUser.uid;
+          if (typeof window !== 'undefined') {
+            try {
+              window.sessionStorage.setItem(ADMIN_AUTH_AUDIT_SESSION_KEY, fbUser.uid);
+            } catch {
+              // ignore storage errors
+            }
+          }
           recordLocalSecurityEvent({
             kind: 'auth.admin_signin',
             actorId: fbUser.uid,
@@ -181,6 +211,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
             `Admin signed in (${fbUser.providerData.map((p) => p.providerId).join(', ') || 'session'}).`,
             'success',
           );
+        } else if (activeProfile.role === 'admin') {
+          loggedAdminSessionUidRef.current = fbUser.uid;
         }
       } catch (error) {
         try {
@@ -388,6 +420,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         );
       }
     }
+    if (typeof window !== 'undefined') {
+      try {
+        window.sessionStorage.removeItem(ADMIN_AUTH_AUDIT_SESSION_KEY);
+      } catch {
+        // ignore
+      }
+    }
+    loggedAdminSessionUidRef.current = null;
     await firebaseSignOut(firebaseAuth);
     setUser(null);
   }, [user]);
@@ -403,6 +443,38 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       return {
         ok: false,
         error: mapAuthErrorMessage(err, 'Unable to send verification email right now.'),
+      };
+    }
+  }, []);
+
+  const refreshEmailVerification = useCallback(async () => {
+    const current = firebaseAuth.currentUser;
+    if (!current) {
+      return { ok: false, verified: false, error: 'Sign in required.' };
+    }
+    try {
+      await current.reload();
+      await current.getIdToken(true);
+      const verified = Boolean(firebaseAuth.currentUser?.emailVerified);
+      if (verified) {
+        const now = new Date().toISOString();
+        setUser((prev) => {
+          if (!prev || prev.uid !== current.uid) return prev;
+          const next: UserProfile = {
+            ...prev,
+            emailVerified: true,
+            updatedAt: now,
+          };
+          void setDoc(doc(firebaseDb, 'users', current.uid), next).catch(() => {});
+          return next;
+        });
+      }
+      return { ok: true, verified };
+    } catch (err) {
+      return {
+        ok: false,
+        verified: Boolean(current.emailVerified),
+        error: mapAuthErrorMessage(err, 'Unable to refresh verification status.'),
       };
     }
   }, []);
@@ -428,6 +500,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         reauthenticateCurrentUser,
         signOut,
         resendVerificationEmail,
+        refreshEmailVerification,
         refreshProfile,
       }}
     >

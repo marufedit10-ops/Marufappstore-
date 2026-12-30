@@ -18,6 +18,7 @@ import {
   Megaphone,
   MousePointerClick,
   Plus,
+  RefreshCw,
   Save,
   Send,
   Settings,
@@ -55,7 +56,7 @@ type DevTab =
   | 'settings';
 
 export function DeveloperDashboardPage() {
-  const { user, resendVerificationEmail } = useAuth();
+  const { user, resendVerificationEmail, refreshEmailVerification } = useAuth();
   const {
     apps,
     myDeveloperProfile,
@@ -124,6 +125,7 @@ export function DeveloperDashboardPage() {
 
   // Resend verification loading
   const [sendingVerify, setSendingVerify] = useState(false);
+  const [refreshingVerify, setRefreshingVerify] = useState(false);
 
   const myApps = useMemo(() => {
     if (!user) return [];
@@ -200,7 +202,7 @@ export function DeveloperDashboardPage() {
             </p>
           </div>
 
-          {!showOnboardingForm && (
+          {!showOnboardingForm && user.emailVerified && (
             <button
               type="button"
               onClick={() => setShowOnboardingForm(true)}
@@ -212,7 +214,64 @@ export function DeveloperDashboardPage() {
           )}
         </section>
 
-        {!showOnboardingForm ? (
+        {!user.emailVerified ? (
+          <div className="glass-panel rounded-2xl p-6 border border-amber-400/35 bg-amber-500/5 space-y-4">
+            <div className="flex items-start gap-3">
+              <Mail className="w-5 h-5 text-amber-300 shrink-0 mt-0.5" />
+              <div className="space-y-1">
+                <h2 className="text-sm font-semibold text-[#F7F7FA]">
+                  Verify your email before activating Developer access
+                </h2>
+                <p className="text-xs text-[#A8A8B3] leading-relaxed">
+                  Database security rules require a verified email address ({user.email}) before creating a publisher profile or submitting apps. Click the verification link in your inbox, then refresh your status.
+                </p>
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center gap-2.5">
+              <button
+                type="button"
+                disabled={sendingVerify}
+                onClick={async () => {
+                  setSendingVerify(true);
+                  try {
+                    const res = await resendVerificationEmail();
+                    if (res.ok) notify('Verification email sent. Check your inbox and spam folder.', 'success');
+                    else notify(res.error || 'Could not send verification email.', 'error');
+                  } finally {
+                    setSendingVerify(false);
+                  }
+                }}
+                className="gold-button px-4 py-2.5 rounded-xl text-xs font-semibold disabled:opacity-50 inline-flex items-center gap-1.5"
+              >
+                <Mail className="w-3.5 h-3.5" />
+                <span>{sendingVerify ? 'Sending...' : 'Resend Verification Email'}</span>
+              </button>
+              <button
+                type="button"
+                disabled={refreshingVerify}
+                onClick={async () => {
+                  setRefreshingVerify(true);
+                  try {
+                    const res = await refreshEmailVerification();
+                    if (!res.ok) {
+                      notify(res.error || 'Could not refresh verification status.', 'error');
+                    } else if (res.verified) {
+                      notify('Email verified! You can now complete your Developer profile.', 'success');
+                    } else {
+                      notify('Email is not verified yet. Open the link in your inbox first.', 'info');
+                    }
+                  } finally {
+                    setRefreshingVerify(false);
+                  }
+                }}
+                className="gold-outline-button px-4 py-2.5 rounded-xl text-xs font-semibold disabled:opacity-50 inline-flex items-center gap-1.5"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${refreshingVerify ? 'animate-spin' : ''}`} />
+                <span>{refreshingVerify ? 'Checking...' : 'Refresh Verification Status'}</span>
+              </button>
+            </div>
+          </div>
+        ) : !showOnboardingForm ? (
           <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
             <div className="glass-panel rounded-2xl p-5 space-y-2">
               <UserIcon className="w-5 h-5 text-[#F4CF6A]" />
@@ -333,7 +392,9 @@ export function DeveloperDashboardPage() {
       });
 
       if (!result.ok) {
-        setFormError(result.error || 'Could not save app listing.');
+        const errMsg = result.error || 'Could not save app listing.';
+        setFormError(errMsg);
+        notify(errMsg, 'error');
         return;
       }
 
@@ -395,7 +456,9 @@ export function DeveloperDashboardPage() {
         sha256: updSha,
       });
       if (!res.ok) {
-        setUpdError(res.error || 'Could not queue update.');
+        const errMsg = res.error || 'Could not queue update.';
+        setUpdError(errMsg);
+        notify(errMsg, 'error');
         return;
       }
       notify(`Proposed update for ${updatingApp.name} submitted for admin review.`, 'success');
@@ -626,9 +689,15 @@ export function DeveloperDashboardPage() {
                 </thead>
                 <tbody className="divide-y divide-white/[0.06]">
                   {filteredApps.map((app) => {
-                    const editable = ['draft', 'pending_review', 'changes_requested', 'rejected'].includes(
-                      app.status,
-                    );
+                    const editable = [
+                      'draft',
+                      'pending_review',
+                      'changes_requested',
+                      'rejected',
+                      'published',
+                      'archived',
+                      'suspended',
+                    ].includes(app.status);
                     const feedback = app.rejectionReason || app.adminNote;
                     return (
                       <tr key={app.id} className="hover:bg-white/[0.02] align-top">
@@ -713,10 +782,10 @@ export function DeveloperDashboardPage() {
                               <button
                                 type="button"
                                 onClick={() => openUpdateModal(app)}
-                                className="inline-flex items-center gap-1 text-[#F4CF6A] hover:text-white transition-colors"
+                                className="inline-flex items-center gap-1 text-[#A8A8B3] hover:text-[#F4CF6A] transition-colors"
                               >
                                 <ArrowUpCircle className="w-3.5 h-3.5" />
-                                <span>Update App</span>
+                                <span>Quick Update</span>
                               </button>
                             )}
                             <Link
@@ -1433,23 +1502,48 @@ export function DeveloperDashboardPage() {
                 <span>Verified</span>
               </span>
             ) : (
-              <button
-                type="button"
-                disabled={sendingVerify}
-                onClick={async () => {
-                  setSendingVerify(true);
-                  try {
-                    const res = await resendVerificationEmail();
-                    if (res.ok) notify('Verification email sent. Check your inbox.', 'success');
-                    else notify(res.error || 'Could not send email.', 'error');
-                  } finally {
-                    setSendingVerify(false);
-                  }
-                }}
-                className="gold-button px-4 py-2 rounded-xl text-xs font-semibold disabled:opacity-50 self-start sm:self-auto"
-              >
-                {sendingVerify ? 'Sending...' : 'Resend Verification Email'}
-              </button>
+              <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto">
+                <button
+                  type="button"
+                  disabled={sendingVerify}
+                  onClick={async () => {
+                    setSendingVerify(true);
+                    try {
+                      const res = await resendVerificationEmail();
+                      if (res.ok) notify('Verification email sent. Check your inbox.', 'success');
+                      else notify(res.error || 'Could not send email.', 'error');
+                    } finally {
+                      setSendingVerify(false);
+                    }
+                  }}
+                  className="gold-button px-4 py-2 rounded-xl text-xs font-semibold disabled:opacity-50"
+                >
+                  {sendingVerify ? 'Sending...' : 'Resend Verification Email'}
+                </button>
+                <button
+                  type="button"
+                  disabled={refreshingVerify}
+                  onClick={async () => {
+                    setRefreshingVerify(true);
+                    try {
+                      const res = await refreshEmailVerification();
+                      if (!res.ok) {
+                        notify(res.error || 'Could not check status.', 'error');
+                      } else if (res.verified) {
+                        notify('Email verified!', 'success');
+                      } else {
+                        notify('Email still pending verification.', 'info');
+                      }
+                    } finally {
+                      setRefreshingVerify(false);
+                    }
+                  }}
+                  className="gold-outline-button px-3.5 py-2 rounded-xl text-xs font-semibold disabled:opacity-50 inline-flex items-center gap-1.5"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${refreshingVerify ? 'animate-spin' : ''}`} />
+                  <span>{refreshingVerify ? 'Checking...' : 'Refresh Status'}</span>
+                </button>
+              </div>
             )}
           </div>
 
@@ -1464,9 +1558,10 @@ export function DeveloperDashboardPage() {
         </section>
       )}
 
-      {/* Edit & Resubmit Non-Published App Modal */}
+      {/* Edit & Resubmit App Modal (Supports All Statuses) */}
       <DeveloperAppEditorModal
         app={resubmitTarget}
+        isAdmin={user.role === 'admin'}
         onClose={() => setResubmitTarget(null)}
         onSave={editOrResubmitAppDev}
         onSuccess={(msg) => notify(msg, 'success')}

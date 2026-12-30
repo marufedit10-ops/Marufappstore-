@@ -68,6 +68,7 @@ export function DeveloperPromotionCenter({
 }: DeveloperPromotionCenterProps) {
   const { user } = useAuth();
   const {
+    ensurePromoCatalogLoaded,
     packages,
     placements,
     settings,
@@ -83,6 +84,12 @@ export function DeveloperPromotionCenter({
     cancelCampaignDev,
   } = usePromotions();
   const { notify } = useToast();
+
+  useEffect(() => {
+    if (packages.length === 0 || paymentMethods.length === 0) {
+      void ensurePromoCatalogLoaded();
+    }
+  }, [packages.length, paymentMethods.length, ensurePromoCatalogLoaded]);
 
   const eligibleApps = useMemo(
     () => (user ? getEligibleAppsForDeveloper(myApps, user.uid) : []),

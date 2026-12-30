@@ -1,11 +1,17 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import type { AppListing } from '../types/app';
+import type { AppListing, AppSubmissionRecord, AppVersionRecord } from '../types/app';
 import type { PlatformSettings } from '../types/moderation';
+import type { DeveloperRecord } from '../types/user';
 import {
   findAppRuleViolation,
+  findAppSubmissionRuleViolation,
+  findDeveloperRecordRuleViolation,
   formatFirestoreErrorMessage,
   sanitizeAppForFirestore,
+  sanitizeAppSubmissionForFirestore,
+  sanitizeAppVersionForFirestore,
+  sanitizeDeveloperRecordForFirestore,
   sanitizePendingChangesForFirestore,
   sanitizeSettingsForFirestore,
 } from './firestoreSanitizer';
@@ -242,3 +248,291 @@ test('formatFirestoreErrorMessage surfaces non-PII diagnostic context without le
   assert.ok(msg.includes('isOwnerEmail=false'));
   assert.ok(!msg.includes('secret-uid-12345'));
 });
+
+test('admin direct-publish and lifecycle payloads pass sanitizeAppForFirestore and rule mirror checks', () => {
+  const now = '2026-12-29T16:22:08.496Z';
+  const adminCreatePublished = makeValidApp({
+    id: 'app-1798561328496-fuuqsf',
+    appType: 'app',
+    tags: ['tools', 'app'],
+    screenshots: [],
+    developerId: 'xuaMa09tsnfSBryE9iKIdfFevMR2',
+    developerName: 'Maruf Admin',
+    developerVerified: true,
+    sizeVerified: true,
+    ageRating: '3+',
+    visible: true,
+    status: 'published',
+    featured: false,
+    trending: false,
+    featuredRank: null,
+    avgRating: 0,
+    ratingCount: 0,
+    clickCount: 0,
+    createdAt: now,
+    updatedAt: now,
+    publishedAt: now,
+    searchTokens: ['test', 'app'],
+  });
+  const cleanPublished = sanitizeAppForFirestore(adminCreatePublished);
+  assert.equal(cleanPublished.status, 'published');
+  assert.equal(cleanPublished.publishedAt, now);
+  assert.equal(findAppRuleViolation(cleanPublished), null);
+
+  const suspended = sanitizeAppForFirestore({
+    ...cleanPublished,
+    status: 'suspended',
+    previousStatus: 'published',
+    adminNote: 'Temporarily suspended for link verification.',
+  });
+  assert.equal(findAppRuleViolation(suspended), null);
+
+  const archived = sanitizeAppForFirestore({
+    ...cleanPublished,
+    status: 'archived',
+    previousStatus: 'published',
+    visible: false,
+    softDeleted: true,
+    archivedAt: now,
+    deletedAt: now,
+    deletedBy: 'xuaMa09tsnfSBryE9iKIdfFevMR2',
+  });
+  assert.equal(findAppRuleViolation(archived), null);
+
+  const devDraft = sanitizeAppForFirestore({
+    ...cleanPublished,
+    status: 'pending_review',
+    publishedAt: null,
+    developerId: 'dev-uid-123',
+  });
+  assert.equal(findAppRuleViolation(devDraft), null);
+});
+
+test('findAppRuleViolation catches invalid appType, previousStatus, nested keys, array items, and pendingChanges', () => {
+  assert.equal(
+    findAppRuleViolation(makeValidApp({ appType: 'widget' })),
+    'appType',
+  );
+  assert.equal(
+    findAppRuleViolation(makeValidApp({ previousStatus: 'deleted' })),
+    'previousStatus',
+  );
+  assert.equal(
+    findAppRuleViolation(makeValidApp({ pendingChanges: { submittedAt: '' } })),
+    'pendingChanges.submittedAt',
+  );
+  assert.equal(
+    findAppRuleViolation(
+      makeValidApp({
+        pendingChanges: {
+          submittedAt: '2026-12-29T10:00:00.000Z',
+          externalDownloadUrl: 'http://insecure.example/app.apk',
+        } as never,
+      }),
+    ),
+    'pendingChanges.externalDownloadUrl',
+  );
+  assert.equal(
+    findAppRuleViolation(
+      makeValidApp({
+        pendingChanges: {
+          submittedAt: '2026-12-29T10:00:00.000Z',
+          unknownNested: true,
+        } as never,
+      }),
+    ),
+    'pendingChanges.unknownKey:unknownNested',
+  );
+  assert.equal(
+    findAppRuleViolation(
+      makeValidApp({
+        currentVersion: {
+          ...makeValidApp().currentVersion,
+          extraVerKey: 'nope',
+        } as never,
+      }),
+    ),
+    'currentVersion.unknownKey:extraVerKey',
+  );
+  assert.equal(
+    findAppRuleViolation(
+      makeValidApp({
+        externalDownload: {
+          ...makeValidApp().externalDownload,
+          extraExtKey: 'nope',
+        } as never,
+      }),
+    ),
+    'externalDownload.unknownKey:extraExtKey',
+  );
+  assert.equal(
+    findAppRuleViolation(makeValidApp({ tags: ['valid', 42] as never })),
+    'tags',
+  );
+  assert.equal(
+    findAppRuleViolation(
+      makeValidApp({
+        id: 'app-1798563818303-8nfnip',
+        status: 'published',
+        developerId: 'xuaMa09tsnfSBryE9iKIdfFevMR2',
+      }),
+    ),
+    null,
+  );
+});
+
+test('firestore.rules enforces trusted server-side admin verification, developer isolation, payment guards, and no open writes', async () => {
+  const fs = await import('node:fs');
+  const rulesText = fs.readFileSync('firestore.rules', 'utf8');
+  assert.equal(/allow\s+(read,\s*)?write\s*:\s*if\s*true\s*;/.test(rulesText), false);
+  assert.ok(rulesText.includes('function hasAdminCustomClaim()'));
+  assert.ok(rulesText.includes('function hasAdminRoleDoc()'));
+  assert.ok(rulesText.includes("request.auth.uid == 'xuaMa09tsnfSBryE9iKIdfFevMR2'"));
+  assert.ok(rulesText.includes("incoming().status in ['draft', 'pending_review']"));
+  assert.ok(rulesText.includes('incoming().developerId == request.auth.uid'));
+  assert.ok(rulesText.includes("&& get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'admin'"));
+  // Ensure payment/promotion approval fields cannot be self-approved by developers
+  assert.ok(rulesText.includes("incoming().paymentStatus in ['unpaid', 'pending']"));
+  assert.ok(rulesText.includes('incoming().adminApproved == false'));
+  assert.ok(rulesText.includes("incoming().status in ['draft', 'pending_payment']"));
+});
+
+test('sanitizeAppSubmissionForFirestore and sanitizeAppVersionForFirestore clamp fields to rules bounds', () => {
+  const dirtySub: AppSubmissionRecord = {
+    id: 'sub-1798563818303-abc',
+    appId: 'app-1798563818303-8nfnip',
+    appName: 'A'.repeat(110),
+    packageName: 'com.example.demo',
+    developerId: 'dev-uid-1',
+    developerName: 'D'.repeat(140),
+    submissionType: 'initial',
+    versionName: '1.0.0',
+    versionCode: 0,
+    externalUrl: 'HTTPS://github.com/org/app/releases/download/v1.0/app.apk',
+    status: 'pending_review',
+    reviewedBy: 'R'.repeat(150),
+    submittedAt: '2026-12-29T10:00:00.000Z',
+  };
+  const cleanSub = sanitizeAppSubmissionForFirestore(dirtySub);
+  assert.equal(cleanSub.appName.length, 80);
+  assert.equal(cleanSub.developerName.length, 100);
+  assert.equal(cleanSub.versionCode, 1);
+  assert.equal(cleanSub.reviewedBy?.length, 120);
+  assert.equal(
+    cleanSub.externalUrl,
+    'https://github.com/org/app/releases/download/v1.0/app.apk',
+  );
+  assert.equal(findAppSubmissionRuleViolation(cleanSub), null);
+
+  const dirtyVer: AppVersionRecord = {
+    id: 'ver-100-123',
+    versionName: '1.0.0',
+    versionCode: 0,
+    externalUrl: 'HTTPS://example.com/releases/v1.apk',
+    hostDomain: 'example.com',
+    fileSizeLabel: '',
+    changelog: 'C'.repeat(1400),
+    sha256: 'not-valid',
+    status: 'deprecated',
+    createdAt: '',
+  };
+  const cleanVer = sanitizeAppVersionForFirestore(dirtyVer);
+  assert.equal(cleanVer.versionCode, 1);
+  assert.equal(cleanVer.fileSizeLabel, 'Varies');
+  assert.equal(cleanVer.changelog.length, 1200);
+  assert.equal('sha256' in cleanVer, false);
+  assert.equal(cleanVer.externalUrl, 'https://example.com/releases/v1.apk');
+});
+
+test('sanitizeDeveloperRecordForFirestore strips invalid optional URLs and validates rules', () => {
+  const dirtyDev: DeveloperRecord = {
+    uid: 'uid-dev-123',
+    displayName: 'Studio One',
+    shortBio: 'Building clean Android tools',
+    fullDescription: 'Independent Android software studio.',
+    email: 'studio@example.com',
+    developerType: 'individual',
+    country: 'BD',
+    contactInfo: '+8801700000000',
+    profilePictureUrl: '',
+    bannerImageUrl: 'http://insecure.example/banner.png',
+    websiteUrl: 'HTTPS://studio.example.com',
+    socialLinks: {
+      github: 'HTTPS://github.com/studio',
+      twitter: 'invalid-url',
+    },
+    status: 'active',
+    submissionRestricted: false,
+    createdAt: '2026-12-29T10:00:00.000Z',
+    updatedAt: '2026-12-29T10:00:00.000Z',
+  };
+  const cleanDev = sanitizeDeveloperRecordForFirestore(dirtyDev);
+  assert.equal('profilePictureUrl' in cleanDev, false);
+  assert.equal('bannerImageUrl' in cleanDev, false);
+  assert.equal(cleanDev.websiteUrl, 'https://studio.example.com');
+  assert.equal(cleanDev.socialLinks?.github, 'https://github.com/studio');
+  assert.equal(cleanDev.socialLinks?.twitter, undefined);
+  assert.equal(findDeveloperRecordRuleViolation(cleanDev), null);
+});
+
+test('sanitizePendingChangesForFirestore preserves full app edit fields and passes rule validation', () => {
+  const fullPending = sanitizePendingChangesForFirestore({
+    name: 'Edited App Pro',
+    packageName: 'com.studio.editedpro',
+    appType: 'game',
+    categorySlug: 'action',
+    iconGlyph: 'gamepad-2',
+    tags: ['action', 'offline', 'multiplayer'],
+    permissionsSummary: ['Internet', 'Storage'],
+    minAndroid: 'Android 10+',
+    ageRating: '12+',
+    sizeVerified: true,
+    authorizationNote: 'Updated official release hosted by publisher.',
+    alternativeNames: ['Edited Pro', 'EP Game'],
+    searchKeywords: ['action game', 'offline'],
+    externalDownloadUrl: 'HTTPS://github.com/studio/app/releases/download/v2/app.apk',
+    hostDomain: 'github.com',
+    sourceLabel: 'GitHub Releases',
+    sourceType: 'github_release',
+    shortDescription: 'Completely updated game listing with new engine.',
+    fullDescription: 'Full updated description for the second major release.',
+    versionName: '2.0.0',
+    versionCode: 200,
+    fileSizeLabel: '64 MB',
+    changelog: 'New maps, bug fixes, and improved FPS.',
+    submittedAt: '2026-12-30T00:00:00.000Z',
+  });
+
+  assert.ok(fullPending);
+  assert.equal(fullPending.name, 'Edited App Pro');
+  assert.equal(fullPending.packageName, 'com.studio.editedpro');
+  assert.equal(fullPending.appType, 'game');
+  assert.equal(fullPending.categorySlug, 'action');
+  assert.equal(fullPending.iconGlyph, 'gamepad-2');
+  assert.deepEqual(fullPending.tags, ['action', 'offline', 'multiplayer']);
+  assert.deepEqual(fullPending.permissionsSummary, ['Internet', 'Storage']);
+  assert.equal(fullPending.minAndroid, 'Android 10+');
+  assert.equal(fullPending.ageRating, '12+');
+  assert.equal(fullPending.sizeVerified, true);
+  assert.equal(fullPending.externalDownloadUrl, 'https://github.com/studio/app/releases/download/v2/app.apk');
+
+  const appWithPending = makeValidApp({ pendingChanges: fullPending });
+  assert.equal(findAppRuleViolation(appWithPending), null);
+});
+
+test('sanitizeAppForFirestore omits cleared optional URL and ageRating fields', () => {
+  const cleared = sanitizeAppForFirestore(
+    makeValidApp({
+      iconUrl: undefined,
+      heroImage: undefined,
+      privacyPolicyUrl: undefined,
+      ageRating: undefined,
+    }),
+  );
+  assert.equal('iconUrl' in cleared, false);
+  assert.equal('heroImage' in cleared, false);
+  assert.equal('privacyPolicyUrl' in cleared, false);
+  assert.equal('ageRating' in cleared, false);
+  assert.equal(findAppRuleViolation(cleared), null);
+});
+

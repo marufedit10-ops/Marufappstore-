@@ -44,6 +44,11 @@ import {
 } from '../utils/promotionEngine';
 import { validateExternalUrl, validateImageUrl } from '../utils/urlValidator';
 import { loadUserPreferences } from '../utils/userPreferences';
+import {
+  areValuesEqual,
+  computeStoreAuthKey,
+  consumeCooldown,
+} from '../utils/quotaOptimizer';
 
 const VISITOR_ID_KEY = 'maruf_promo_vid_v1';
 
@@ -104,6 +109,9 @@ export interface SavePaymentMethodInput {
 
 interface PromotionContextValue {
   loadingPromotions: boolean;
+  adminPromotionsLoaded: boolean;
+  ensureAdminPromotionsLoaded: (force?: boolean) => Promise<void>;
+  ensurePromoCatalogLoaded: () => Promise<void>;
   packages: PromotionPackage[];
   placements: PromotionPlacementConfig[];
   settings: PromotionSettings;
@@ -182,6 +190,7 @@ export function PromotionProvider({ children }: { children: ReactNode }) {
   const { settings: storeSettings, apps } = useStore();
 
   const [loadingPromotions, setLoadingPromotions] = useState(true);
+  const [adminPromotionsLoaded, setAdminPromotionsLoaded] = useState(false);
   const [packages, setPackages] = useState<PromotionPackage[]>([]);
   const [placements, setPlacements] = useState<PromotionPlacementConfig[]>(DEFAULT_PROMOTION_PLACEMENTS);
   const [settings, setSettings] = useState<PromotionSettings>(DEFAULT_PROMOTION_SETTINGS);
@@ -190,36 +199,56 @@ export function PromotionProvider({ children }: { children: ReactNode }) {
   const [payments, setPayments] = useState<PromotionPayment[]>([]);
   const [events, setEvents] = useState<PromotionEvent[]>([]);
 
-  // In-memory guard alongside sessionStorage to avoid rapid duplicate impression/click writes
-  const sessionImpressionRef = useRef<Set<string>>(new Set());
+  const userRef = useRef(user);
+  userRef.current = user;
+  const authIdentityKey = computeStoreAuthKey(user);
+
+  // In-memory guard alongside storage cooldowns to avoid rapid duplicate impression/click writes
+  const sessionImpressionMapRef = useRef<Map<string, number>>(new Map());
   const recentClickRef = useRef<Map<string, number>>(new Map());
   const creatingCampaignLockRef = useRef<boolean>(false);
+  const adminPromosLoadedAtRef = useRef<number>(0);
+  const adminPromosPromiseRef = useRef<Promise<void> | null>(null);
+  const catalogLoadedRef = useRef<boolean>(false);
+  const reconciledAdminSessionRef = useRef<boolean>(false);
 
-  const logAdminAudit = useCallback(
-    async (action: string, targetId: string, summary: string) => {
-      if (!user) return;
-      try {
-        await firestoreRepo.addAuditLog({
-          id: `log-promo-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-          actorId: user.uid,
-          actorName: user.displayName,
-          action,
-          targetType: 'promotion',
-          targetId,
-          summary,
-          createdAt: new Date().toISOString(),
-        });
-      } catch {
-        // non-blocking
-      }
-    },
-    [user],
-  );
+  const ADMIN_PROMOS_TTL_MS = 5 * 60 * 1000;
 
-  const loadPromotions = useCallback(async () => {
-    setLoadingPromotions(true);
+  const logAdminAudit = useCallback(async (action: string, targetId: string, summary: string) => {
+    const activeUser = userRef.current;
+    if (!activeUser) return;
     try {
-      if (user?.role === 'admin') {
+      await firestoreRepo.addAuditLog({
+        id: `log-promo-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        actorId: activeUser.uid,
+        actorName: activeUser.displayName,
+        action,
+        targetType: 'promotion',
+        targetId,
+        summary,
+        createdAt: new Date().toISOString(),
+      });
+    } catch {
+      // non-blocking
+    }
+  }, []);
+
+  const ensureAdminPromotionsLoaded = useCallback(async (force = false) => {
+    const activeUser = userRef.current;
+    if (!activeUser || activeUser.role !== 'admin') return;
+    if (
+      !force &&
+      adminPromosLoadedAtRef.current > 0 &&
+      Date.now() - adminPromosLoadedAtRef.current < ADMIN_PROMOS_TTL_MS
+    ) {
+      return;
+    }
+    if (adminPromosPromiseRef.current) {
+      return adminPromosPromiseRef.current;
+    }
+
+    const promise = (async () => {
+      try {
         const adminData = await promotionRepo.fetchAdminPromotionData();
         setPackages(adminData.packages);
         setPlacements(adminData.placements);
@@ -228,27 +257,69 @@ export function PromotionProvider({ children }: { children: ReactNode }) {
         setCampaigns(adminData.campaigns);
         setPayments(adminData.payments);
         setEvents(adminData.events);
+        catalogLoadedRef.current = true;
+        adminPromosLoadedAtRef.current = Date.now();
+        reconciledAdminSessionRef.current = false;
+        setAdminPromotionsLoaded(true);
+      } finally {
+        adminPromosPromiseRef.current = null;
+      }
+    })();
+
+    adminPromosPromiseRef.current = promise;
+    return promise;
+  }, []);
+
+  const ensurePromoCatalogLoaded = useCallback(async () => {
+    if (catalogLoadedRef.current) return;
+    try {
+      const [pubPkgs, activeMethods] = await Promise.all([
+        promotionRepo.fetchPublicPackages(),
+        promotionRepo.fetchActivePaymentMethods(),
+      ]);
+      setPackages(pubPkgs);
+      setPaymentMethods(activeMethods);
+      catalogLoadedRef.current = true;
+    } catch {
+      // ignore transient catalog error
+    }
+  }, []);
+
+  const loadPromotions = useCallback(async () => {
+    const activeUser = userRef.current;
+    setLoadingPromotions(true);
+    try {
+      const isInitialAdminRoute =
+        activeUser?.role === 'admin' &&
+        typeof window !== 'undefined' &&
+        window.location.pathname.startsWith('/admin');
+
+      if (activeUser?.role === 'admin' && isInitialAdminRoute) {
+        await ensureAdminPromotionsLoaded(true);
         return;
       }
 
-      const [pubPkgs, placeList, promoSettings, activeMethods, liveCamps] = await Promise.all([
-        promotionRepo.fetchPublicPackages(),
-        promotionRepo.fetchPlacements(),
-        promotionRepo.fetchSettings(),
-        promotionRepo.fetchActivePaymentMethods(),
-        promotionRepo.fetchLiveCampaignsPublic(),
-      ]);
+      const isApprovedDeveloper =
+        activeUser?.role === 'developer' && activeUser.developerStatus === 'approved';
 
-      setPackages(pubPkgs);
-      setPlacements(placeList);
-      setSettings(promoSettings);
-      setPaymentMethods(activeMethods);
-
-      if (user && user.role === 'developer' && user.developerStatus === 'approved') {
-        const [devCamps, devPays] = await Promise.all([
-          promotionRepo.fetchDeveloperCampaigns(user.uid),
-          promotionRepo.fetchDeveloperPayments(user.uid),
-        ]);
+      // Public storefront only needs placements, settings, and live campaigns.
+      // Packages & payment methods are only fetched for approved developers / promotion dashboards.
+      if (isApprovedDeveloper && activeUser) {
+        const [pubPkgs, placeList, promoSettings, activeMethods, liveCamps, devCamps, devPays] =
+          await Promise.all([
+            promotionRepo.fetchPublicPackages(),
+            promotionRepo.fetchPlacements(),
+            promotionRepo.fetchSettings(),
+            promotionRepo.fetchActivePaymentMethods(),
+            promotionRepo.fetchLiveCampaignsPublic(),
+            promotionRepo.fetchDeveloperCampaigns(activeUser.uid),
+            promotionRepo.fetchDeveloperPayments(activeUser.uid),
+          ]);
+        setPackages(pubPkgs);
+        setPlacements(placeList);
+        setSettings(promoSettings);
+        setPaymentMethods(activeMethods);
+        catalogLoadedRef.current = true;
         const merged = new Map<string, PromotionCampaign>();
         for (const c of liveCamps) merged.set(c.id, c);
         for (const c of devCamps) merged.set(c.id, c);
@@ -258,18 +329,37 @@ export function PromotionProvider({ children }: { children: ReactNode }) {
           ),
         );
         setPayments(devPays);
-      } else {
-        setCampaigns(liveCamps);
-        setPayments([]);
+        setEvents([]);
+        return;
       }
+
+      const [placeList, promoSettings, liveCamps] = await Promise.all([
+        promotionRepo.fetchPlacements(),
+        promotionRepo.fetchSettings(),
+        promotionRepo.fetchLiveCampaignsPublic(),
+      ]);
+
+      setPackages([]);
+      setPlacements(placeList);
+      setSettings(promoSettings);
+      setPaymentMethods([]);
+      setCampaigns(liveCamps);
+      setPayments([]);
       setEvents([]);
+      catalogLoadedRef.current = false;
+      adminPromosLoadedAtRef.current = 0;
+      setAdminPromotionsLoaded(false);
     } finally {
       setLoadingPromotions(false);
     }
-  }, [user]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [authIdentityKey, ensureAdminPromotionsLoaded]);
 
   useEffect(() => {
     if (!authReady) return;
+    adminPromosLoadedAtRef.current = 0;
+    setAdminPromotionsLoaded(false);
+    reconciledAdminSessionRef.current = false;
     void loadPromotions();
   }, [authReady, loadPromotions]);
 
@@ -279,9 +369,18 @@ export function PromotionProvider({ children }: { children: ReactNode }) {
     campaignsRef.current = campaigns;
   }, [campaigns]);
 
-  // Automatic client-assisted schedule reconciliation for verified+approved campaigns when Admin loads
+  // Automatic client-assisted schedule reconciliation (batched once when admin promotions load)
   useEffect(() => {
-    if (user?.role !== 'admin' || loadingPromotions || campaigns.length === 0) return;
+    if (
+      user?.role !== 'admin' ||
+      !adminPromotionsLoaded ||
+      loadingPromotions ||
+      reconciledAdminSessionRef.current ||
+      campaigns.length === 0
+    ) {
+      return;
+    }
+    reconciledAdminSessionRef.current = true;
     const nowIso = new Date().toISOString();
     const pendingUpdates = campaigns
       .filter((c) => !failedReconcileIdsRef.current.has(c.id))
@@ -298,19 +397,18 @@ export function PromotionProvider({ children }: { children: ReactNode }) {
       }),
     );
 
-    void Promise.all(
-      pendingUpdates.map((u) =>
-        promotionRepo
-          .updateCampaignFields(u.campaign.id, {
-            status: u.nextStatus,
-            updatedAt: nowIso,
-          })
-          .catch(() => {
-            failedReconcileIdsRef.current.add(u.campaign.id);
-          }),
-      ),
-    );
-  }, [user?.role, loadingPromotions, campaigns]);
+    void promotionRepo
+      .batchUpdateCampaignStatuses(
+        pendingUpdates.map((u) => ({
+          id: u.campaign.id,
+          status: u.nextStatus,
+          updatedAt: nowIso,
+        })),
+      )
+      .catch(() => {
+        pendingUpdates.forEach((u) => failedReconcileIdsRef.current.add(u.campaign.id));
+      });
+  }, [user?.role, adminPromotionsLoaded, loadingPromotions, campaigns]);
 
   // Keep local storefront/developer views synchronized when a campaign crosses its endAt timestamp
   const hasCampaigns = campaigns.length > 0;
@@ -925,6 +1023,16 @@ export function PromotionProvider({ children }: { children: ReactNode }) {
   const savePlacementAdmin = useCallback(
     async (cfg: PromotionPlacementConfig) => {
       if (user?.role !== 'admin') return;
+      const existing = placements.find((p) => p.id === cfg.id);
+      if (
+        existing &&
+        existing.label === cfg.label &&
+        existing.description === cfg.description &&
+        existing.enabled === cfg.enabled &&
+        existing.maxSlots === cfg.maxSlots
+      ) {
+        return;
+      }
       const updated = { ...cfg, updatedAt: new Date().toISOString() };
       await promotionRepo.savePlacement(updated);
       setPlacements((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
@@ -934,12 +1042,20 @@ export function PromotionProvider({ children }: { children: ReactNode }) {
         `${updated.enabled ? 'Enabled' : 'Disabled'} ${updated.label} (max slots: ${updated.maxSlots})`,
       );
     },
-    [user, logAdminAudit],
+    [placements, user?.role, logAdminAudit],
   );
 
   const saveSettingsAdmin = useCallback(
     async (next: PromotionSettings) => {
       if (user?.role !== 'admin') return;
+      if (
+        areValuesEqual(
+          { ...settings, updatedAt: '' },
+          { ...next, id: 'general', updatedAt: '' },
+        )
+      ) {
+        return;
+      }
       const updated: PromotionSettings = { ...next, id: 'general', updatedAt: new Date().toISOString() };
       await promotionRepo.saveSettings(updated);
       setSettings(updated);
@@ -949,7 +1065,7 @@ export function PromotionProvider({ children }: { children: ReactNode }) {
         `Updated promotion settings (${updated.currency}, max ${updated.maxCampaignsPerDeveloper} campaigns/dev)`,
       );
     },
-    [user, logAdminAudit],
+    [settings, user?.role, logAdminAudit],
   );
 
   const savePaymentMethodAdmin = useCallback(
@@ -1323,10 +1439,8 @@ export function PromotionProvider({ children }: { children: ReactNode }) {
       .filter((x): x is { c: PromotionCampaign; next: PromotionCampaignStatus } => Boolean(x.next));
     if (transitions.length === 0) return 0;
 
-    await Promise.all(
-      transitions.map((t) =>
-        promotionRepo.updateCampaignFields(t.c.id, { status: t.next, updatedAt: nowIso }),
-      ),
+    await promotionRepo.batchUpdateCampaignStatuses(
+      transitions.map((t) => ({ id: t.c.id, status: t.next, updatedAt: nowIso })),
     );
     setCampaigns((prev) =>
       prev.map((c) => {
@@ -1340,10 +1454,12 @@ export function PromotionProvider({ children }: { children: ReactNode }) {
   const seedStarterPromotionAdmin = useCallback(async (): Promise<number> => {
     if (user?.role !== 'admin') return 0;
     const count = await promotionRepo.seedStarterConfig();
-    await loadPromotions();
+    await ensureAdminPromotionsLoaded(true);
     await logAdminAudit('SEED_PROMO_CONFIG', 'starter', `Created ${count} starter promotion packages & placements`);
     return count;
-  }, [user?.role, loadPromotions, logAdminAudit]);
+  }, [user?.role, ensureAdminPromotionsLoaded, logAdminAudit]);
+
+  const IMPRESSION_COOLDOWN_MS = 15 * 60 * 1000;
 
   const trackSponsoredImpression = useCallback(
     (campaign: PromotionCampaign, placement: PromotionPlacementId, appId?: string) => {
@@ -1353,19 +1469,16 @@ export function PromotionProvider({ children }: { children: ReactNode }) {
       if (!targetAppId || targetAppId === 'pending-selection') return;
 
       const dedupKey = `${campaign.id}:${targetAppId}:${placement}`;
-      if (sessionImpressionRef.current.has(dedupKey)) return;
-
-      const sessKey = `maruf_promo_imp_${dedupKey}`;
-      try {
-        if (sessionStorage.getItem(sessKey)) {
-          sessionImpressionRef.current.add(dedupKey);
-          return;
-        }
-        sessionStorage.setItem(sessKey, '1');
-      } catch {
-        // ignore storage errors
+      const nowMs = Date.now();
+      if (
+        !consumeCooldown(`maruf_promo_imp_${dedupKey}`, IMPRESSION_COOLDOWN_MS, {
+          nowMs,
+          storage: 'local',
+          memoryMap: sessionImpressionMapRef.current,
+        })
+      ) {
+        return;
       }
-      sessionImpressionRef.current.add(dedupKey);
 
       let isUnique = true;
       const uniqKey = `maruf_promo_uimp_${campaign.id}_${targetAppId}`;
@@ -1380,7 +1493,7 @@ export function PromotionProvider({ children }: { children: ReactNode }) {
       }
 
       const event: PromotionEvent = {
-        id: `evt-imp-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        id: `evt-imp-${nowMs}-${Math.random().toString(36).slice(2, 7)}`,
         campaignId: campaign.id,
         appId: targetAppId,
         placement,
@@ -1388,7 +1501,7 @@ export function PromotionProvider({ children }: { children: ReactNode }) {
         visitorHash: getOrCreateVisitorHash(),
         isUnique,
         userId: user?.uid || null,
-        createdAt: new Date().toISOString(),
+        createdAt: new Date(nowMs).toISOString(),
       };
 
       setCampaigns((prev) =>
@@ -1416,21 +1529,15 @@ export function PromotionProvider({ children }: { children: ReactNode }) {
 
       const dedupKey = `${campaign.id}:${targetAppId}:${placement}`;
       const nowMs = Date.now();
-      const lastMs = recentClickRef.current.get(dedupKey) || 0;
-      if (nowMs - lastMs < 60_000) return;
-
-      const sessClkKey = `maruf_promo_clk_${dedupKey}`;
-      try {
-        const prevTs = Number(sessionStorage.getItem(sessClkKey) || '0');
-        if (nowMs - prevTs < 60_000) {
-          recentClickRef.current.set(dedupKey, prevTs);
-          return;
-        }
-        sessionStorage.setItem(sessClkKey, String(nowMs));
-      } catch {
-        // ignore storage errors
+      if (
+        !consumeCooldown(`maruf_promo_clk_${dedupKey}`, 60_000, {
+          nowMs,
+          storage: 'session',
+          memoryMap: recentClickRef.current,
+        })
+      ) {
+        return;
       }
-      recentClickRef.current.set(dedupKey, nowMs);
 
       let isUnique = true;
       const uniqClkKey = `maruf_promo_uclk_${campaign.id}_${targetAppId}`;
@@ -1472,9 +1579,21 @@ export function PromotionProvider({ children }: { children: ReactNode }) {
     [user?.uid],
   );
 
+  const refreshPromotions = useCallback(async () => {
+    adminPromosLoadedAtRef.current = 0;
+    if (userRef.current?.role === 'admin') {
+      await ensureAdminPromotionsLoaded(true);
+      return;
+    }
+    await loadPromotions();
+  }, [ensureAdminPromotionsLoaded, loadPromotions]);
+
   const value = useMemo<PromotionContextValue>(
     () => ({
       loadingPromotions,
+      adminPromotionsLoaded,
+      ensureAdminPromotionsLoaded,
+      ensurePromoCatalogLoaded,
       packages,
       placements,
       settings,
@@ -1482,7 +1601,7 @@ export function PromotionProvider({ children }: { children: ReactNode }) {
       campaigns,
       payments,
       events,
-      refreshPromotions: loadPromotions,
+      refreshPromotions,
       createCampaign,
       submitDraftCampaign,
       saveCampaignAppsAndSchedule,
@@ -1508,6 +1627,9 @@ export function PromotionProvider({ children }: { children: ReactNode }) {
     }),
     [
       loadingPromotions,
+      adminPromotionsLoaded,
+      ensureAdminPromotionsLoaded,
+      ensurePromoCatalogLoaded,
       packages,
       placements,
       settings,
@@ -1515,7 +1637,7 @@ export function PromotionProvider({ children }: { children: ReactNode }) {
       campaigns,
       payments,
       events,
-      loadPromotions,
+      refreshPromotions,
       createCampaign,
       submitDraftCampaign,
       saveCampaignAppsAndSchedule,

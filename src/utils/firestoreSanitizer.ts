@@ -1,7 +1,9 @@
 import type {
   AppListing,
   AppStatus,
+  AppSubmissionRecord,
   AppVersionInfo,
+  AppVersionRecord,
   ExternalDownload,
   ExternalSourceType,
   LinkHealth,
@@ -14,6 +16,7 @@ import type {
   PlatformSettings,
   SearchConfig,
 } from '../types/moderation';
+import type { DeveloperRecord, DeveloperSocialLinks } from '../types/user';
 import { MAX_HTTPS_URL_LENGTH } from './urlValidator';
 
 const VALID_APP_STATUSES = new Set<AppStatus>([
@@ -316,6 +319,46 @@ export function sanitizePendingChangesForFirestore(
     out.sha256 = raw.sha256.trim();
   }
 
+  if (typeof raw.name === 'string' && raw.name.trim().length >= 2) {
+    out.name = raw.name.trim().slice(0, 80);
+  }
+  if (typeof raw.packageName === 'string' && raw.packageName.trim().length >= 3) {
+    out.packageName = raw.packageName.trim().slice(0, 140);
+  }
+  if (raw.appType === 'app' || raw.appType === 'game') {
+    out.appType = raw.appType;
+  }
+  if (typeof raw.categorySlug === 'string' && raw.categorySlug.trim().length >= 2) {
+    out.categorySlug = raw.categorySlug.trim().slice(0, 40);
+  }
+  if (typeof raw.iconGlyph === 'string' && raw.iconGlyph.trim().length >= 2) {
+    out.iconGlyph = raw.iconGlyph.trim().slice(0, 40);
+  }
+  if (Array.isArray(raw.tags)) {
+    out.tags = normalizeStringArray(raw.tags, 10, 40);
+  }
+  if (Array.isArray(raw.permissionsSummary)) {
+    out.permissionsSummary = normalizeStringArray(raw.permissionsSummary, 20, 120);
+  }
+  if (typeof raw.minAndroid === 'string' && raw.minAndroid.trim().length >= 1) {
+    out.minAndroid = raw.minAndroid.trim().slice(0, 40);
+  }
+  if (typeof raw.ageRating === 'string' && raw.ageRating.trim().length >= 1) {
+    out.ageRating = raw.ageRating.trim().slice(0, 20);
+  }
+  if (typeof raw.sizeVerified === 'boolean') {
+    out.sizeVerified = raw.sizeVerified;
+  }
+  if (typeof raw.authorizationNote === 'string' && raw.authorizationNote.trim().length >= 1) {
+    out.authorizationNote = raw.authorizationNote.trim().slice(0, 500);
+  }
+  if (Array.isArray(raw.alternativeNames)) {
+    out.alternativeNames = normalizeStringArray(raw.alternativeNames, 30, 80);
+  }
+  if (Array.isArray(raw.searchKeywords)) {
+    out.searchKeywords = normalizeStringArray(raw.searchKeywords, 50, 60);
+  }
+
   return out;
 }
 
@@ -579,7 +622,7 @@ export function findAppRuleViolation(app: AppListing): string | null {
   if (!strRange('updatedAt', 1, 64)) return 'updatedAt';
 
   const ver = rec.currentVersion as Record<string, unknown> | undefined;
-  if (!ver || typeof ver !== 'object') return 'currentVersion';
+  if (!ver || typeof ver !== 'object' || Array.isArray(ver)) return 'currentVersion';
   if (typeof ver.versionName !== 'string' || ver.versionName.length < 1 || ver.versionName.length > 40) return 'currentVersion.versionName';
   if (typeof ver.versionCode !== 'number' || !Number.isInteger(ver.versionCode) || ver.versionCode < 1) return 'currentVersion.versionCode';
   if (typeof ver.releasedAt !== 'string' || ver.releasedAt.length < 1 || ver.releasedAt.length > 64) return 'currentVersion.releasedAt';
@@ -587,9 +630,14 @@ export function findAppRuleViolation(app: AppListing): string | null {
   if (typeof ver.minAndroid !== 'string' || ver.minAndroid.length < 1 || ver.minAndroid.length > 40) return 'currentVersion.minAndroid';
   if (typeof ver.changelog !== 'string' || ver.changelog.length > 1200) return 'currentVersion.changelog';
   if ('sha256' in ver && (typeof ver.sha256 !== 'string' || ver.sha256.length !== 64)) return 'currentVersion.sha256';
+  for (const vk of Object.keys(ver)) {
+    if (!['versionName', 'versionCode', 'releasedAt', 'fileSizeLabel', 'minAndroid', 'changelog', 'sha256'].includes(vk)) {
+      return `currentVersion.unknownKey:${vk.slice(0, 32)}`;
+    }
+  }
 
   const ext = rec.externalDownload as Record<string, unknown> | undefined;
-  if (!ext || typeof ext !== 'object') return 'externalDownload';
+  if (!ext || typeof ext !== 'object' || Array.isArray(ext)) return 'externalDownload';
   if (!isValidHttpsUrl(ext.url)) return 'externalDownload.url';
   if (typeof ext.hostDomain !== 'string' || ext.hostDomain.length < 3 || ext.hostDomain.length > 200) return 'externalDownload.hostDomain';
   if (typeof ext.sourceLabel !== 'string' || ext.sourceLabel.length < 1 || ext.sourceLabel.length > 120) return 'externalDownload.sourceLabel';
@@ -597,29 +645,293 @@ export function findAppRuleViolation(app: AppListing): string | null {
   if (typeof ext.authorizationNote !== 'string' || ext.authorizationNote.length < 8 || ext.authorizationNote.length > 500) return 'externalDownload.authorizationNote';
   if (typeof ext.linkHealth !== 'string' || !VALID_LINK_HEALTH.has(ext.linkHealth as LinkHealth)) return 'externalDownload.linkHealth';
   if (typeof ext.lastVerifiedAt !== 'string' || ext.lastVerifiedAt.length < 1 || ext.lastVerifiedAt.length > 64) return 'externalDownload.lastVerifiedAt';
+  for (const ek of Object.keys(ext)) {
+    if (!['url', 'hostDomain', 'sourceLabel', 'sourceType', 'authorizationNote', 'linkHealth', 'lastVerifiedAt'].includes(ek)) {
+      return `externalDownload.unknownKey:${ek.slice(0, 32)}`;
+    }
+  }
 
   if ('iconUrl' in rec && !isValidHttpsUrl(rec.iconUrl)) return 'iconUrl';
   if ('privacyPolicyUrl' in rec && !isValidHttpsUrl(rec.privacyPolicyUrl)) return 'privacyPolicyUrl';
   if ('heroImage' in rec && !normalizeOptionalMediaUrl(rec.heroImage)) return 'heroImage';
   if ('screenshots' in rec) {
     if (!Array.isArray(rec.screenshots) || rec.screenshots.length > 8) return 'screenshots';
-    if (rec.screenshots.length > 0) {
-      if (!normalizeOptionalMediaUrl(rec.screenshots[0])) return 'screenshots[0]';
-      if (!normalizeOptionalMediaUrl(rec.screenshots[rec.screenshots.length - 1])) return 'screenshots[last]';
+    for (let i = 0; i < rec.screenshots.length; i += 1) {
+      if (!normalizeOptionalMediaUrl(rec.screenshots[i])) return `screenshots[${i}]`;
     }
   }
-  if ('tags' in rec && (!Array.isArray(rec.tags) || rec.tags.length > 10)) return 'tags';
-  if ('permissionsSummary' in rec && (!Array.isArray(rec.permissionsSummary) || rec.permissionsSummary.length > 20)) return 'permissionsSummary';
-  if ('searchTokens' in rec && (!Array.isArray(rec.searchTokens) || rec.searchTokens.length > 160)) return 'searchTokens';
-  if ('alternativeNames' in rec && (!Array.isArray(rec.alternativeNames) || rec.alternativeNames.length > 30)) return 'alternativeNames';
-  if ('searchKeywords' in rec && (!Array.isArray(rec.searchKeywords) || rec.searchKeywords.length > 50)) return 'searchKeywords';
+  const hasOnlyStrings = (arr: unknown, maxLen: number): boolean =>
+    Array.isArray(arr) &&
+    arr.length <= maxLen &&
+    arr.every((item) => typeof item === 'string');
+  if ('tags' in rec && !hasOnlyStrings(rec.tags, 10)) return 'tags';
+  if ('permissionsSummary' in rec && !hasOnlyStrings(rec.permissionsSummary, 20)) return 'permissionsSummary';
+  if ('searchTokens' in rec && !hasOnlyStrings(rec.searchTokens, 160)) return 'searchTokens';
+  if ('alternativeNames' in rec && !hasOnlyStrings(rec.alternativeNames, 30)) return 'alternativeNames';
+  if ('searchKeywords' in rec && !hasOnlyStrings(rec.searchKeywords, 50)) return 'searchKeywords';
+  if ('appType' in rec && rec.appType !== 'app' && rec.appType !== 'game') return 'appType';
+  if ('trending' in rec && typeof rec.trending !== 'boolean') return 'trending';
+  if ('visible' in rec && typeof rec.visible !== 'boolean') return 'visible';
+  if ('sizeVerified' in rec && typeof rec.sizeVerified !== 'boolean') return 'sizeVerified';
+  if ('softDeleted' in rec && typeof rec.softDeleted !== 'boolean') return 'softDeleted';
   if ('ageRating' in rec && (typeof rec.ageRating !== 'string' || rec.ageRating.length < 1 || rec.ageRating.length > 20)) return 'ageRating';
   if ('iconAccent' in rec && (typeof rec.iconAccent !== 'string' || rec.iconAccent.length < 3 || rec.iconAccent.length > 24)) return 'iconAccent';
   if ('publishedAt' in rec && rec.publishedAt !== null && !strRange('publishedAt', 1, 64)) return 'publishedAt';
+  if ('scheduledPublishAt' in rec && rec.scheduledPublishAt !== null && !strRange('scheduledPublishAt', 1, 64)) return 'scheduledPublishAt';
   if ('featuredRank' in rec && rec.featuredRank !== null && (typeof rec.featuredRank !== 'number' || !Number.isInteger(rec.featuredRank) || rec.featuredRank < 1 || rec.featuredRank > 100)) return 'featuredRank';
+  if ('adminNote' in rec && rec.adminNote !== null && (typeof rec.adminNote !== 'string' || rec.adminNote.length > 600)) return 'adminNote';
+  if ('rejectionReason' in rec && rec.rejectionReason !== null && (typeof rec.rejectionReason !== 'string' || rec.rejectionReason.length > 600)) return 'rejectionReason';
+  if ('previousStatus' in rec && rec.previousStatus !== null && (typeof rec.previousStatus !== 'string' || !VALID_APP_STATUSES.has(rec.previousStatus as AppStatus))) return 'previousStatus';
+  if ('archivedAt' in rec && rec.archivedAt !== null && !strRange('archivedAt', 1, 64)) return 'archivedAt';
+  if ('deletedAt' in rec && rec.deletedAt !== null && !strRange('deletedAt', 1, 64)) return 'deletedAt';
+  if ('deletedBy' in rec && rec.deletedBy !== null && !strRange('deletedBy', 1, 128)) return 'deletedBy';
+  if ('pendingChanges' in rec && rec.pendingChanges !== null) {
+    const pc = rec.pendingChanges as Record<string, unknown>;
+    if (!pc || typeof pc !== 'object' || Array.isArray(pc)) return 'pendingChanges';
+    if (typeof pc.submittedAt !== 'string' || pc.submittedAt.length < 1 || pc.submittedAt.length > 64) {
+      return 'pendingChanges.submittedAt';
+    }
+    if ('externalDownloadUrl' in pc && !isValidHttpsUrl(pc.externalDownloadUrl)) return 'pendingChanges.externalDownloadUrl';
+    if ('hostDomain' in pc && (typeof pc.hostDomain !== 'string' || pc.hostDomain.length < 3 || pc.hostDomain.length > 200)) return 'pendingChanges.hostDomain';
+    if ('sourceLabel' in pc && (typeof pc.sourceLabel !== 'string' || pc.sourceLabel.length < 1 || pc.sourceLabel.length > 120)) return 'pendingChanges.sourceLabel';
+    if ('sourceType' in pc && (typeof pc.sourceType !== 'string' || !VALID_SOURCE_TYPES.has(pc.sourceType as ExternalSourceType))) return 'pendingChanges.sourceType';
+    if ('privacyPolicyUrl' in pc && pc.privacyPolicyUrl !== null && !isValidHttpsUrl(pc.privacyPolicyUrl)) return 'pendingChanges.privacyPolicyUrl';
+    if ('iconUrl' in pc && pc.iconUrl !== null && !isValidHttpsUrl(pc.iconUrl)) return 'pendingChanges.iconUrl';
+    if ('heroImage' in pc && pc.heroImage !== null && !normalizeOptionalMediaUrl(pc.heroImage)) return 'pendingChanges.heroImage';
+    if ('screenshots' in pc) {
+      if (!Array.isArray(pc.screenshots) || pc.screenshots.length > 8) return 'pendingChanges.screenshots';
+      for (let i = 0; i < pc.screenshots.length; i += 1) {
+        if (!normalizeOptionalMediaUrl(pc.screenshots[i])) return `pendingChanges.screenshots[${i}]`;
+      }
+    }
+    if ('shortDescription' in pc && (typeof pc.shortDescription !== 'string' || pc.shortDescription.length < 10 || pc.shortDescription.length > 160)) return 'pendingChanges.shortDescription';
+    if ('fullDescription' in pc && (typeof pc.fullDescription !== 'string' || pc.fullDescription.length < 1 || pc.fullDescription.length > 3000)) return 'pendingChanges.fullDescription';
+    if ('versionName' in pc && (typeof pc.versionName !== 'string' || pc.versionName.length < 1 || pc.versionName.length > 40)) return 'pendingChanges.versionName';
+    if ('versionCode' in pc && (typeof pc.versionCode !== 'number' || !Number.isInteger(pc.versionCode) || pc.versionCode < 1)) return 'pendingChanges.versionCode';
+    if ('fileSizeLabel' in pc && (typeof pc.fileSizeLabel !== 'string' || pc.fileSizeLabel.length < 1 || pc.fileSizeLabel.length > 40)) return 'pendingChanges.fileSizeLabel';
+    if ('changelog' in pc && (typeof pc.changelog !== 'string' || pc.changelog.length > 1200)) return 'pendingChanges.changelog';
+    if ('sha256' in pc && (typeof pc.sha256 !== 'string' || pc.sha256.length !== 64)) return 'pendingChanges.sha256';
+    if ('name' in pc && (typeof pc.name !== 'string' || pc.name.length < 1 || pc.name.length > 80)) return 'pendingChanges.name';
+    if ('packageName' in pc && (typeof pc.packageName !== 'string' || pc.packageName.length < 2 || pc.packageName.length > 140)) return 'pendingChanges.packageName';
+    if ('appType' in pc && pc.appType !== 'app' && pc.appType !== 'game') return 'pendingChanges.appType';
+    if ('categorySlug' in pc && (typeof pc.categorySlug !== 'string' || pc.categorySlug.length < 1 || pc.categorySlug.length > 40)) return 'pendingChanges.categorySlug';
+    if ('iconGlyph' in pc && (typeof pc.iconGlyph !== 'string' || pc.iconGlyph.length < 1 || pc.iconGlyph.length > 40)) return 'pendingChanges.iconGlyph';
+    if ('tags' in pc && !hasOnlyStrings(pc.tags, 10)) return 'pendingChanges.tags';
+    if ('permissionsSummary' in pc && !hasOnlyStrings(pc.permissionsSummary, 20)) return 'pendingChanges.permissionsSummary';
+    if ('minAndroid' in pc && (typeof pc.minAndroid !== 'string' || pc.minAndroid.length < 1 || pc.minAndroid.length > 40)) return 'pendingChanges.minAndroid';
+    if ('ageRating' in pc && (typeof pc.ageRating !== 'string' || pc.ageRating.length < 1 || pc.ageRating.length > 20)) return 'pendingChanges.ageRating';
+    if ('sizeVerified' in pc && typeof pc.sizeVerified !== 'boolean') return 'pendingChanges.sizeVerified';
+    if ('authorizationNote' in pc && (typeof pc.authorizationNote !== 'string' || pc.authorizationNote.length > 500)) return 'pendingChanges.authorizationNote';
+    if ('alternativeNames' in pc && !hasOnlyStrings(pc.alternativeNames, 30)) return 'pendingChanges.alternativeNames';
+    if ('searchKeywords' in pc && !hasOnlyStrings(pc.searchKeywords, 50)) return 'pendingChanges.searchKeywords';
+    const ALLOWED_PENDING_KEYS = new Set([
+      'name', 'packageName', 'appType', 'categorySlug', 'iconGlyph', 'tags',
+      'permissionsSummary', 'minAndroid', 'ageRating', 'sizeVerified',
+      'authorizationNote', 'alternativeNames', 'searchKeywords',
+      'externalDownloadUrl', 'hostDomain', 'sourceLabel', 'sourceType',
+      'privacyPolicyUrl', 'iconUrl', 'heroImage', 'screenshots',
+      'shortDescription', 'fullDescription', 'versionName', 'versionCode',
+      'fileSizeLabel', 'changelog', 'sha256', 'submittedAt',
+    ]);
+    for (const pk of Object.keys(pc)) {
+      if (!ALLOWED_PENDING_KEYS.has(pk)) return `pendingChanges.unknownKey:${pk.slice(0, 32)}`;
+    }
+  }
 
   for (const k of Object.keys(rec)) {
     if (!ALLOWED_APP_KEYS.has(k)) return `unknownKey:${k.slice(0, 32)}`;
+  }
+  return null;
+}
+
+export function sanitizeVersionInfoForFirestore(
+  raw: AppVersionInfo | undefined,
+  nowIso = new Date().toISOString(),
+): AppVersionInfo {
+  return sanitizeVersionInfo(raw, nowIso);
+}
+
+export function sanitizeExternalDownloadForFirestore(
+  raw: ExternalDownload | undefined,
+  nowIso = new Date().toISOString(),
+): ExternalDownload {
+  return sanitizeExternalDownload(raw, nowIso);
+}
+
+const VALID_SUBMISSION_TYPES = new Set<AppSubmissionRecord['submissionType']>([
+  'initial',
+  'resubmission',
+  'update',
+]);
+
+const VALID_SUBMISSION_STATUSES = new Set<AppSubmissionRecord['status']>([
+  'draft',
+  'pending_review',
+  'changes_requested',
+  'approved',
+  'rejected',
+  'suspended',
+  'restored',
+]);
+
+const VALID_VERSION_RECORD_STATUSES = new Set<AppVersionRecord['status']>([
+  'pending_review',
+  'approved',
+  'rejected',
+  'deprecated',
+]);
+
+export function sanitizeAppSubmissionForFirestore(
+  sub: AppSubmissionRecord,
+): AppSubmissionRecord {
+  const nowIso = new Date().toISOString();
+  const vc = Number(sub.versionCode);
+  const safeUrl = normalizeOptionalHttpsUrl(sub.externalUrl) || clampString(sub.externalUrl, 'https://example.invalid/app', 12, MAX_HTTPS_URL_LENGTH);
+  const out: AppSubmissionRecord = {
+    id: clampString(sub.id, `sub-${Date.now()}`, 1, 128),
+    appId: clampString(sub.appId, 'app-unknown', 1, 128),
+    appName: clampString(sub.appName, 'Untitled App', 2, 80),
+    packageName: clampString(sub.packageName, 'com.maruf.app', 3, 140),
+    developerId: clampString(sub.developerId, 'unknown-developer', 1, 128),
+    developerName: clampString(sub.developerName, 'Publisher', 2, 100),
+    submissionType: VALID_SUBMISSION_TYPES.has(sub.submissionType) ? sub.submissionType : 'initial',
+    versionName: clampString(sub.versionName, '1.0.0', 1, 40),
+    versionCode: Number.isFinite(vc) && vc >= 1 ? Math.floor(vc) : 1,
+    externalUrl: safeUrl,
+    status: VALID_SUBMISSION_STATUSES.has(sub.status) ? sub.status : 'pending_review',
+    submittedAt: normalizeTimestamp(sub.submittedAt, nowIso),
+  };
+  if (typeof sub.adminNote === 'string') {
+    out.adminNote = sub.adminNote.trim().slice(0, 600);
+  }
+  if (typeof sub.reviewedBy === 'string' && sub.reviewedBy.trim().length > 0) {
+    out.reviewedBy = sub.reviewedBy.trim().slice(0, 120);
+  }
+  if (typeof sub.reviewedAt === 'string' && sub.reviewedAt.trim().length > 0) {
+    out.reviewedAt = sub.reviewedAt.trim().slice(0, 64);
+  }
+  return out;
+}
+
+export function findAppSubmissionRuleViolation(sub: AppSubmissionRecord): string | null {
+  const rec = sub as unknown as Record<string, unknown>;
+  const ALLOWED_KEYS = new Set([
+    'id', 'appId', 'appName', 'packageName', 'developerId', 'developerName',
+    'submissionType', 'versionName', 'versionCode', 'externalUrl', 'status',
+    'adminNote', 'reviewedBy', 'submittedAt', 'reviewedAt',
+  ]);
+  if (typeof rec.id !== 'string' || rec.id.length < 1 || rec.id.length > 128 || !/^[a-zA-Z0-9_-]+$/.test(rec.id)) return 'id';
+  if (typeof rec.appId !== 'string' || rec.appId.length < 1 || rec.appId.length > 128 || !/^[a-zA-Z0-9_-]+$/.test(rec.appId)) return 'appId';
+  if (typeof rec.appName !== 'string' || rec.appName.length < 2 || rec.appName.length > 80) return 'appName';
+  if (typeof rec.packageName !== 'string' || rec.packageName.length < 3 || rec.packageName.length > 140) return 'packageName';
+  if (typeof rec.developerId !== 'string' || rec.developerId.length < 1 || rec.developerId.length > 128) return 'developerId';
+  if (typeof rec.developerName !== 'string' || rec.developerName.length < 2 || rec.developerName.length > 100) return 'developerName';
+  if (typeof rec.submissionType !== 'string' || !VALID_SUBMISSION_TYPES.has(rec.submissionType as AppSubmissionRecord['submissionType'])) return 'submissionType';
+  if (typeof rec.versionName !== 'string' || rec.versionName.length < 1 || rec.versionName.length > 40) return 'versionName';
+  if (typeof rec.versionCode !== 'number' || !Number.isInteger(rec.versionCode) || rec.versionCode < 1) return 'versionCode';
+  if (!isValidHttpsUrl(rec.externalUrl)) return 'externalUrl';
+  if (typeof rec.status !== 'string' || !VALID_SUBMISSION_STATUSES.has(rec.status as AppSubmissionRecord['status'])) return 'status';
+  if (typeof rec.submittedAt !== 'string' || rec.submittedAt.length < 1 || rec.submittedAt.length > 64) return 'submittedAt';
+  if ('adminNote' in rec && (typeof rec.adminNote !== 'string' || rec.adminNote.length > 600)) return 'adminNote';
+  if ('reviewedBy' in rec && (typeof rec.reviewedBy !== 'string' || rec.reviewedBy.length > 120)) return 'reviewedBy';
+  if ('reviewedAt' in rec && (typeof rec.reviewedAt !== 'string' || rec.reviewedAt.length > 64)) return 'reviewedAt';
+  for (const k of Object.keys(rec)) {
+    if (!ALLOWED_KEYS.has(k)) return `unknownKey:${k.slice(0, 32)}`;
+  }
+  return null;
+}
+
+export function sanitizeAppVersionForFirestore(ver: AppVersionRecord): AppVersionRecord {
+  const nowIso = new Date().toISOString();
+  const vc = Number(ver.versionCode);
+  const sha = typeof ver.sha256 === 'string' ? ver.sha256.trim() : '';
+  const out: AppVersionRecord = {
+    id: clampString(ver.id, `ver-${Date.now()}`, 1, 128),
+    versionName: clampString(ver.versionName, '1.0.0', 1, 40),
+    versionCode: Number.isFinite(vc) && vc >= 1 ? Math.floor(vc) : 1,
+    externalUrl: normalizeOptionalHttpsUrl(ver.externalUrl) || clampString(ver.externalUrl, 'https://example.invalid/app', 12, MAX_HTTPS_URL_LENGTH),
+    hostDomain: clampString(ver.hostDomain, 'external.invalid', 3, 200),
+    fileSizeLabel: clampString(ver.fileSizeLabel, 'Varies', 1, 40),
+    changelog: clampString(ver.changelog, '', 0, 1200),
+    status: VALID_VERSION_RECORD_STATUSES.has(ver.status) ? ver.status : 'deprecated',
+    createdAt: normalizeTimestamp(ver.createdAt, nowIso),
+  };
+  if (SHA256_REGEX.test(sha)) {
+    out.sha256 = sha;
+  }
+  return out;
+}
+
+export function sanitizeDeveloperRecordForFirestore(dev: DeveloperRecord): DeveloperRecord {
+  const nowIso = new Date().toISOString();
+  const out: DeveloperRecord = {
+    uid: clampString(dev.uid, 'unknown-uid', 1, 128),
+    displayName: clampString(dev.displayName, 'Developer Studio', 2, 100),
+    shortBio: clampString(dev.shortBio, 'Android publisher', 5, 200),
+    fullDescription: clampString(dev.fullDescription, 'Independent Android publisher.', 10, 3000),
+    email: clampString(dev.email, 'dev@example.invalid', 3, 160),
+    developerType: dev.developerType === 'organization' ? 'organization' : 'individual',
+    country: clampString(dev.country, 'Global', 2, 80),
+    contactInfo: clampString(dev.contactInfo, 'Support', 3, 300),
+    status: dev.status === 'suspended' ? 'suspended' : 'active',
+    submissionRestricted: Boolean(dev.submissionRestricted),
+    createdAt: normalizeTimestamp(dev.createdAt, nowIso),
+    updatedAt: normalizeTimestamp(dev.updatedAt, nowIso),
+  };
+
+  const pfp = normalizeOptionalHttpsUrl(dev.profilePictureUrl);
+  if (pfp) out.profilePictureUrl = pfp;
+
+  const banner = normalizeOptionalHttpsUrl(dev.bannerImageUrl);
+  if (banner) out.bannerImageUrl = banner;
+
+  const website = normalizeOptionalHttpsUrl(dev.websiteUrl);
+  if (website) out.websiteUrl = website;
+
+  if (dev.socialLinks && typeof dev.socialLinks === 'object') {
+    const cleanLinks: DeveloperSocialLinks = {};
+    for (const key of ['github', 'twitter', 'youtube', 'instagram', 'linkedin'] as const) {
+      const safe = normalizeOptionalHttpsUrl(dev.socialLinks[key]);
+      if (safe) cleanLinks[key] = safe;
+    }
+    if (Object.keys(cleanLinks).length > 0) {
+      out.socialLinks = cleanLinks;
+    }
+  }
+
+  if (typeof dev.restrictionReason === 'string' && dev.restrictionReason.trim().length > 0) {
+    out.restrictionReason = dev.restrictionReason.trim().slice(0, 400);
+  }
+
+  return out;
+}
+
+export function findDeveloperRecordRuleViolation(dev: DeveloperRecord): string | null {
+  const rec = dev as unknown as Record<string, unknown>;
+  const ALLOWED_KEYS = new Set([
+    'uid', 'displayName', 'profilePictureUrl', 'bannerImageUrl',
+    'shortBio', 'fullDescription', 'email', 'websiteUrl', 'socialLinks',
+    'developerType', 'country', 'contactInfo', 'status',
+    'submissionRestricted', 'restrictionReason', 'createdAt', 'updatedAt',
+  ]);
+  if (typeof rec.uid !== 'string' || rec.uid.length < 1 || rec.uid.length > 128 || !/^[a-zA-Z0-9_-]+$/.test(rec.uid)) return 'uid';
+  if (typeof rec.displayName !== 'string' || rec.displayName.length < 2 || rec.displayName.length > 100) return 'displayName';
+  if (typeof rec.shortBio !== 'string' || rec.shortBio.length < 5 || rec.shortBio.length > 200) return 'shortBio';
+  if (typeof rec.fullDescription !== 'string' || rec.fullDescription.length < 10 || rec.fullDescription.length > 3000) return 'fullDescription';
+  if (typeof rec.email !== 'string' || rec.email.length < 3 || rec.email.length > 160) return 'email';
+  if (rec.developerType !== 'individual' && rec.developerType !== 'organization') return 'developerType';
+  if (typeof rec.country !== 'string' || rec.country.length < 2 || rec.country.length > 80) return 'country';
+  if (typeof rec.contactInfo !== 'string' || rec.contactInfo.length < 3 || rec.contactInfo.length > 300) return 'contactInfo';
+  if (rec.status !== 'active' && rec.status !== 'suspended') return 'status';
+  if (typeof rec.submissionRestricted !== 'boolean') return 'submissionRestricted';
+  if (typeof rec.createdAt !== 'string' || rec.createdAt.length < 1 || rec.createdAt.length > 64) return 'createdAt';
+  if (typeof rec.updatedAt !== 'string' || rec.updatedAt.length < 1 || rec.updatedAt.length > 64) return 'updatedAt';
+  if ('profilePictureUrl' in rec && !isValidHttpsUrl(rec.profilePictureUrl)) return 'profilePictureUrl';
+  if ('bannerImageUrl' in rec && !isValidHttpsUrl(rec.bannerImageUrl)) return 'bannerImageUrl';
+  if ('websiteUrl' in rec && !isValidHttpsUrl(rec.websiteUrl)) return 'websiteUrl';
+  if ('restrictionReason' in rec && (typeof rec.restrictionReason !== 'string' || rec.restrictionReason.length > 400)) return 'restrictionReason';
+  for (const k of Object.keys(rec)) {
+    if (!ALLOWED_KEYS.has(k)) return `unknownKey:${k.slice(0, 32)}`;
   }
   return null;
 }

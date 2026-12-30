@@ -13,6 +13,7 @@ import {
   startAfter,
   limit,
   increment,
+  writeBatch,
   type QueryDocumentSnapshot,
   type DocumentData,
 } from 'firebase/firestore';
@@ -24,7 +25,12 @@ import {
 } from '../config/firebase';
 import {
   findAppRuleViolation,
+  findAppSubmissionRuleViolation,
+  findDeveloperRecordRuleViolation,
   sanitizeAppForFirestore,
+  sanitizeAppSubmissionForFirestore,
+  sanitizeAppVersionForFirestore,
+  sanitizeDeveloperRecordForFirestore,
   sanitizeSettingsForFirestore,
 } from '../utils/firestoreSanitizer';
 import {
@@ -60,9 +66,11 @@ import type {
   UserProfile,
 } from '../types/user';
 
-const PUBLIC_APPS_TTL_MS = 2 * 60 * 1000;
-const PUBLIC_SETTINGS_TTL_MS = 5 * 60 * 1000;
-const PUBLIC_NOTIFS_TTL_MS = 2 * 60 * 1000;
+const PUBLIC_APPS_TTL_MS = 5 * 60 * 1000;
+const PUBLIC_SETTINGS_TTL_MS = 20 * 60 * 1000;
+const PUBLIC_NOTIFS_TTL_MS = 5 * 60 * 1000;
+const PUBLIC_REVIEWS_TTL_MS = 5 * 60 * 1000;
+const PUBLIC_VERSIONS_TTL_MS = 10 * 60 * 1000;
 
 const DEFAULT_SETTINGS: PlatformSettings = {
   blockedDomains: ['bit.ly', 'tinyurl.com', 't.co', 'goo.gl', 'shorturl.at'],
@@ -353,98 +361,148 @@ export const firestoreRepo = {
     );
   },
 
-  async fetchAppReviews(appId: string): Promise<AppReview[]> {
+  async fetchAppReviews(
+    appId: string,
+    options?: { bypassCache?: boolean },
+  ): Promise<AppReview[]> {
     const path = `apps/${appId}/reviews`;
-    try {
-      const q = query(collection(firebaseDb, path), limit(50));
-      const snap = await getDocs(q);
-      return snap.docs.map((d) => d.data() as AppReview);
-    } catch (error) {
-      handleFirestoreError(error, OperationType.LIST, path);
+    const fetcher = async () => {
+      const started = performance.now();
+      try {
+        const q = query(collection(firebaseDb, path), limit(50));
+        const snap = await getDocs(q);
+        recordFirebaseRead('reviews', snap.size, performance.now() - started);
+        return snap.docs.map((d) => d.data() as AppReview);
+      } catch (error) {
+        recordFirebaseError('reviews', 'list', error);
+        handleFirestoreError(error, OperationType.LIST, path);
+      }
+    };
+    if (options?.bypassCache) {
+      return fetcher();
     }
+    return fetchWithPublicCache(`app_reviews_${appId}`, PUBLIC_REVIEWS_TTL_MS, fetcher, {
+      onHit: () => recordFirebaseCacheHit('reviews'),
+    });
   },
 
-  async fetchAppVersions(appId: string): Promise<AppVersionRecord[]> {
+  async fetchAppVersions(
+    appId: string,
+    options?: { bypassCache?: boolean },
+  ): Promise<AppVersionRecord[]> {
     const path = `apps/${appId}/versions`;
-    try {
-      const q = query(collection(firebaseDb, path), limit(25));
-      const snap = await getDocs(q);
-      return snap.docs
-        .map((d) => ({ id: d.id, ...(d.data() as Omit<AppVersionRecord, 'id'>) }))
-        .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
-    } catch (error) {
-      handleFirestoreError(error, OperationType.LIST, path);
+    const fetcher = async () => {
+      const started = performance.now();
+      try {
+        const q = query(collection(firebaseDb, path), limit(25));
+        const snap = await getDocs(q);
+        recordFirebaseRead('versions', snap.size, performance.now() - started);
+        return snap.docs
+          .map((d) => ({ id: d.id, ...(d.data() as Omit<AppVersionRecord, 'id'>) }))
+          .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+      } catch (error) {
+        recordFirebaseError('versions', 'list', error);
+        handleFirestoreError(error, OperationType.LIST, path);
+      }
+    };
+    if (options?.bypassCache) {
+      return fetcher();
     }
+    return fetchWithPublicCache(`app_versions_${appId}`, PUBLIC_VERSIONS_TTL_MS, fetcher, {
+      onHit: () => recordFirebaseCacheHit('versions'),
+    });
   },
 
   async saveAppVersion(appId: string, version: AppVersionRecord): Promise<void> {
     const path = `apps/${appId}/versions/${version.id}`;
+    const started = performance.now();
+    const cleanVersion = sanitizeAppVersionForFirestore(version);
     try {
-      await setDoc(doc(firebaseDb, 'apps', appId, 'versions', version.id), stripUndefined({ ...version }));
+      await withTokenRefreshRetry(() =>
+        setDoc(doc(firebaseDb, 'apps', appId, 'versions', cleanVersion.id), stripUndefined({ ...cleanVersion })),
+      );
+      recordFirebaseWrite('versions', performance.now() - started);
+      invalidatePublicCache(`app_versions_${appId}`);
     } catch (error) {
+      recordFirebaseError('versions', 'write', error);
       handleFirestoreError(error, OperationType.WRITE, path);
     }
   },
 
   async fetchUserWishlist(uid: string): Promise<WishlistItem[]> {
     const path = `wishlists/${uid}/items`;
+    const started = performance.now();
     try {
       const q = query(collection(firebaseDb, path), limit(50));
       const snap = await getDocs(q);
+      recordFirebaseRead('wishlists', snap.size, performance.now() - started);
       return snap.docs.map((d) => d.data() as WishlistItem);
     } catch (error) {
+      recordFirebaseError('wishlists', 'list', error);
       handleFirestoreError(error, OperationType.LIST, path);
     }
   },
 
   async fetchUserDownloadLogs(uid: string): Promise<DownloadLogEntry[]> {
     const path = 'downloadLogs';
+    const started = performance.now();
     try {
       const q = query(collection(firebaseDb, path), where('userId', '==', uid), limit(50));
       const snap = await getDocs(q);
+      recordFirebaseRead(path, snap.size, performance.now() - started);
       return snap.docs
         .map((d) => ({ id: d.id, ...(d.data() as Omit<DownloadLogEntry, 'id'>) }))
         .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
     } catch (error) {
+      recordFirebaseError(path, 'list_user', error);
       handleFirestoreError(error, OperationType.LIST, path);
     }
   },
 
   async fetchMyDeveloperApplication(uid: string): Promise<DeveloperApplication | null> {
     const path = `developerApplications/${uid}`;
+    const started = performance.now();
     try {
       const snap = await getDoc(doc(firebaseDb, 'developerApplications', uid));
+      recordFirebaseRead('developerApplications', snap.exists() ? 1 : 0, performance.now() - started);
       return snap.exists() ? (snap.data() as DeveloperApplication) : null;
     } catch (error) {
+      recordFirebaseError('developerApplications', 'get', error);
       handleFirestoreError(error, OperationType.GET, path);
     }
   },
 
   async fetchDeveloperProfile(uid: string): Promise<DeveloperRecord | null> {
-    const path = `developers/${uid}`;
+    const started = performance.now();
     try {
       const snap = await getDoc(doc(firebaseDb, 'developers', uid));
+      recordFirebaseRead('developers', snap.exists() ? 1 : 0, performance.now() - started);
       return snap.exists() ? (snap.data() as DeveloperRecord) : null;
-    } catch {
+    } catch (error) {
+      recordFirebaseError('developers', 'get', error);
       return null;
     }
   },
 
   async fetchDeveloperSubmissions(uid: string): Promise<AppSubmissionRecord[]> {
     const path = 'app_submissions';
+    const started = performance.now();
     try {
       const q = query(collection(firebaseDb, path), where('developerId', '==', uid), limit(100));
       const snap = await getDocs(q);
+      recordFirebaseRead(path, snap.size, performance.now() - started);
       return snap.docs
         .map((d) => ({ id: d.id, ...(d.data() as Omit<AppSubmissionRecord, 'id'>) }))
         .sort((a, b) => new Date(b.submittedAt).getTime() - new Date(a.submittedAt).getTime());
-    } catch {
+    } catch (error) {
+      recordFirebaseError(path, 'list_dev', error);
       return [];
     }
   },
 
   async fetchAllDownloadLogsAdmin(): Promise<DownloadLogEntry[]> {
     const path = 'downloadLogs';
+    const started = performance.now();
     try {
       let snap;
       try {
@@ -454,10 +512,12 @@ export const firestoreRepo = {
         const fallbackQ = query(collection(firebaseDb, path), limit(150));
         snap = await getDocs(fallbackQ);
       }
+      recordFirebaseRead(path, snap.size, performance.now() - started);
       return snap.docs
         .map((d) => ({ id: d.id, ...(d.data() as Omit<DownloadLogEntry, 'id'>) }))
         .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
     } catch (error) {
+      recordFirebaseError(path, 'list_admin', error);
       handleFirestoreError(error, OperationType.LIST, path);
     }
   },
@@ -465,16 +525,20 @@ export const firestoreRepo = {
   async fetchAllReviewsAdmin(appIds: string[]): Promise<AppReview[]> {
     // Bounded fan-out (max 12 apps x 20 reviews) to avoid 40-query N+1 bursts on Admin load.
     const boundedIds = appIds.slice(0, 12);
+    const started = performance.now();
+    let docsCount = 0;
     const results = await Promise.all(
       boundedIds.map(async (appId) => {
         try {
           const snap = await getDocs(query(collection(firebaseDb, `apps/${appId}/reviews`), limit(20)));
+          docsCount += snap.size;
           return snap.docs.map((d) => d.data() as AppReview);
         } catch {
           return [];
         }
       }),
     );
+    recordFirebaseRead('reviews', docsCount, performance.now() - started);
     return results
       .flat()
       .sort((a, b) => new Date(b.updatedAt || b.createdAt).getTime() - new Date(a.updatedAt || a.createdAt).getTime());
@@ -488,6 +552,7 @@ export const firestoreRepo = {
     reports: AppReport[];
     auditLogs: AuditLog[];
   }> {
+    const started = performance.now();
     try {
       const safeOrderedQuery = async (colName: string, field: string, maxDocs: number) => {
         try {
@@ -505,6 +570,13 @@ export const firestoreRepo = {
         safeOrderedQuery('reports', 'createdAt', 100),
         safeOrderedQuery('auditLogs', 'createdAt', 120),
       ]);
+      const elapsed = performance.now() - started;
+      recordFirebaseRead('users', usersSnap.size, elapsed);
+      recordFirebaseRead('developers', devsSnap.size, elapsed);
+      recordFirebaseRead('app_submissions', subsSnap.size, elapsed);
+      recordFirebaseRead('developerApplications', appsSnap.size, elapsed);
+      recordFirebaseRead('reports', reportsSnap.size, elapsed);
+      recordFirebaseRead('auditLogs', logsSnap.size, elapsed);
       return {
         users: usersSnap.docs.map((d) => d.data() as UserProfile),
         developers: devsSnap.docs
@@ -522,6 +594,7 @@ export const firestoreRepo = {
           .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()),
       };
     } catch (error) {
+      recordFirebaseError('admin-collections', 'list', error);
       handleFirestoreError(error, OperationType.LIST, 'admin-collections');
     }
   },
@@ -530,7 +603,9 @@ export const firestoreRepo = {
     const path = `users/${user.uid}`;
     const started = performance.now();
     try {
-      await setDoc(doc(firebaseDb, 'users', user.uid), stripUndefined({ ...user }));
+      await withTokenRefreshRetry(() =>
+        setDoc(doc(firebaseDb, 'users', user.uid), stripUndefined({ ...user })),
+      );
       recordFirebaseWrite('users', performance.now() - started);
     } catch (error) {
       recordFirebaseError('users', 'write', error);
@@ -573,8 +648,11 @@ export const firestoreRepo = {
           parts.push(`ruleIssue=${ruleIssue}`);
         }
         parts.push(`status=${cleanApp.status}`);
+        parts.push(`idValid=${/^[a-zA-Z0-9_-]{1,128}$/.test(cleanApp.id)}`);
+        parts.push(`keyCount=${Object.keys(cleanApp).length}`);
         const currentUser = firebaseAuth.currentUser;
         if (currentUser) {
+          parts.push(`uidMatch=${currentUser.uid === cleanApp.developerId}`);
           try {
             const tokenRes = await currentUser.getIdTokenResult();
             const tokenEmail =
@@ -595,15 +673,38 @@ export const firestoreRepo = {
   async updateAppFields(appId: string, fields: Record<string, unknown>): Promise<void> {
     const path = `apps/${appId}`;
     const started = performance.now();
+    const cleanedFields = stripUndefined(fields);
     try {
       await withTokenRefreshRetry(() =>
-        updateDoc(doc(firebaseDb, 'apps', appId), stripUndefined(fields)),
+        updateDoc(doc(firebaseDb, 'apps', appId), cleanedFields),
       );
       recordFirebaseWrite('apps', performance.now() - started);
       invalidatePublicCache('published_apps');
     } catch (error) {
       recordFirebaseError('apps', 'update', error);
-      handleFirestoreError(error, OperationType.UPDATE, path);
+      let diagnostic: string | undefined;
+      if (isPermissionDeniedError(error)) {
+        const parts: string[] = [];
+        parts.push(`keys=${Object.keys(cleanedFields).slice(0, 8).join('|')}`);
+        if (typeof cleanedFields.status === 'string') {
+          parts.push(`nextStatus=${cleanedFields.status}`);
+        }
+        const currentUser = firebaseAuth.currentUser;
+        if (currentUser) {
+          try {
+            const tokenRes = await currentUser.getIdTokenResult();
+            const tokenEmail =
+              typeof tokenRes.claims?.email === 'string' ? tokenRes.claims.email.toLowerCase() : '';
+            parts.push(`tokenVerified=${tokenRes.claims?.email_verified === true}`);
+            parts.push(`hasEmail=${Boolean(tokenEmail)}`);
+            parts.push(`isOwnerEmail=${tokenEmail === 'marufonrage8@gmail.com'}`);
+          } catch {
+            // ignore token inspection failure
+          }
+        }
+        diagnostic = parts.join(', ');
+      }
+      handleFirestoreError(error, OperationType.UPDATE, path, diagnostic);
     }
   },
 
@@ -632,126 +733,206 @@ export const firestoreRepo = {
     }
   },
 
+  async recordDownloadClickBatch(appId: string, entry: DownloadLogEntry): Promise<void> {
+    const started = performance.now();
+    try {
+      const { id, ...payload } = entry;
+      const batch = writeBatch(firebaseDb);
+      batch.update(doc(firebaseDb, 'apps', appId), { clickCount: increment(1) });
+      batch.set(doc(firebaseDb, 'downloadLogs', id), stripUndefined({ ...payload }));
+      await batch.commit();
+      recordFirebaseWrite('downloadLogs', performance.now() - started);
+    } catch (error) {
+      recordFirebaseError('downloadLogs', 'batch_click', error);
+      handleFirestoreError(error, OperationType.WRITE, `downloadLogs/${entry.id}`);
+    }
+  },
+
   async saveReview(review: AppReview): Promise<void> {
     const path = `apps/${review.appId}/reviews/${review.userId}`;
+    const started = performance.now();
     try {
       await setDoc(
         doc(firebaseDb, 'apps', review.appId, 'reviews', review.userId),
         stripUndefined({ ...review }),
       );
+      recordFirebaseWrite('reviews', performance.now() - started);
+      invalidatePublicCache(`app_reviews_${review.appId}`);
     } catch (error) {
+      recordFirebaseError('reviews', 'write', error);
       handleFirestoreError(error, OperationType.WRITE, path);
     }
   },
 
   async deleteReview(appId: string, userId: string): Promise<void> {
     const path = `apps/${appId}/reviews/${userId}`;
+    const started = performance.now();
     try {
       await deleteDoc(doc(firebaseDb, 'apps', appId, 'reviews', userId));
+      recordFirebaseWrite('reviews', performance.now() - started);
+      invalidatePublicCache(`app_reviews_${appId}`);
     } catch (error) {
+      recordFirebaseError('reviews', 'delete', error);
       handleFirestoreError(error, OperationType.DELETE, path);
     }
   },
 
   async deleteUser(uid: string): Promise<void> {
     const path = `users/${uid}`;
+    const started = performance.now();
     try {
       await deleteDoc(doc(firebaseDb, 'users', uid));
+      recordFirebaseWrite('users', performance.now() - started);
     } catch (error) {
+      recordFirebaseError('users', 'delete', error);
       handleFirestoreError(error, OperationType.DELETE, path);
     }
   },
 
   async saveWishlistItem(userId: string, item: WishlistItem): Promise<void> {
     const path = `wishlists/${userId}/items/${item.appId}`;
+    const started = performance.now();
     try {
       await setDoc(
         doc(firebaseDb, 'wishlists', userId, 'items', item.appId),
         stripUndefined({ ...item }),
       );
+      recordFirebaseWrite('wishlists', performance.now() - started);
     } catch (error) {
+      recordFirebaseError('wishlists', 'write', error);
       handleFirestoreError(error, OperationType.WRITE, path);
     }
   },
 
   async removeWishlistItem(userId: string, appId: string): Promise<void> {
     const path = `wishlists/${userId}/items/${appId}`;
+    const started = performance.now();
     try {
       await deleteDoc(doc(firebaseDb, 'wishlists', userId, 'items', appId));
+      recordFirebaseWrite('wishlists', performance.now() - started);
     } catch (error) {
+      recordFirebaseError('wishlists', 'delete', error);
       handleFirestoreError(error, OperationType.DELETE, path);
     }
   },
 
   async logDownload(entry: DownloadLogEntry): Promise<void> {
     const path = `downloadLogs/${entry.id}`;
+    const started = performance.now();
     try {
       const { id, ...payload } = entry;
       await setDoc(doc(firebaseDb, 'downloadLogs', id), stripUndefined({ ...payload }));
+      recordFirebaseWrite('downloadLogs', performance.now() - started);
     } catch (error) {
+      recordFirebaseError('downloadLogs', 'create', error);
       handleFirestoreError(error, OperationType.CREATE, path);
     }
   },
 
   async saveDeveloperApplication(app: DeveloperApplication): Promise<void> {
     const path = `developerApplications/${app.uid}`;
+    const started = performance.now();
     try {
-      await setDoc(doc(firebaseDb, 'developerApplications', app.uid), stripUndefined({ ...app }));
+      await withTokenRefreshRetry(() =>
+        setDoc(doc(firebaseDb, 'developerApplications', app.uid), stripUndefined({ ...app })),
+      );
+      recordFirebaseWrite('developerApplications', performance.now() - started);
     } catch (error) {
+      recordFirebaseError('developerApplications', 'write', error);
       handleFirestoreError(error, OperationType.WRITE, path);
     }
   },
 
   async saveDeveloperProfile(dev: DeveloperRecord): Promise<void> {
     const path = `developers/${dev.uid}`;
+    const started = performance.now();
+    const cleanDev = sanitizeDeveloperRecordForFirestore(dev);
     try {
-      await setDoc(doc(firebaseDb, 'developers', dev.uid), stripUndefined({ ...dev }));
+      await withTokenRefreshRetry(() =>
+        setDoc(doc(firebaseDb, 'developers', cleanDev.uid), stripUndefined({ ...cleanDev })),
+      );
+      recordFirebaseWrite('developers', performance.now() - started);
     } catch (error) {
-      handleFirestoreError(error, OperationType.WRITE, path);
+      recordFirebaseError('developers', 'write', error);
+      let diagnostic: string | undefined;
+      if (isPermissionDeniedError(error)) {
+        const issue = findDeveloperRecordRuleViolation(cleanDev);
+        if (issue) diagnostic = `ruleIssue=${issue}`;
+      }
+      handleFirestoreError(error, OperationType.WRITE, path, diagnostic);
     }
   },
 
   async updateDeveloperFields(uid: string, fields: Partial<DeveloperRecord>): Promise<void> {
     const path = `developers/${uid}`;
+    const started = performance.now();
     try {
-      await updateDoc(doc(firebaseDb, 'developers', uid), stripUndefined({ ...fields }));
+      await withTokenRefreshRetry(() =>
+        updateDoc(doc(firebaseDb, 'developers', uid), stripUndefined({ ...fields })),
+      );
+      recordFirebaseWrite('developers', performance.now() - started);
     } catch (error) {
+      recordFirebaseError('developers', 'update', error);
       handleFirestoreError(error, OperationType.UPDATE, path);
     }
   },
 
   async saveAppSubmission(submission: AppSubmissionRecord): Promise<void> {
     const path = `app_submissions/${submission.id}`;
+    const started = performance.now();
+    const cleanSub = sanitizeAppSubmissionForFirestore(submission);
     try {
-      await setDoc(doc(firebaseDb, 'app_submissions', submission.id), stripUndefined({ ...submission }));
+      await withTokenRefreshRetry(() =>
+        setDoc(doc(firebaseDb, 'app_submissions', cleanSub.id), stripUndefined({ ...cleanSub })),
+      );
+      recordFirebaseWrite('app_submissions', performance.now() - started);
     } catch (error) {
-      handleFirestoreError(error, OperationType.WRITE, path);
+      recordFirebaseError('app_submissions', 'write', error);
+      let diagnostic: string | undefined;
+      if (isPermissionDeniedError(error)) {
+        const issue = findAppSubmissionRuleViolation(cleanSub);
+        if (issue) diagnostic = `ruleIssue=${issue}`;
+      }
+      handleFirestoreError(error, OperationType.WRITE, path, diagnostic);
     }
   },
 
   async updateAppSubmissionFields(id: string, fields: Partial<AppSubmissionRecord>): Promise<void> {
     const path = `app_submissions/${id}`;
+    const started = performance.now();
     try {
-      await updateDoc(doc(firebaseDb, 'app_submissions', id), stripUndefined({ ...fields }));
+      await withTokenRefreshRetry(() =>
+        updateDoc(doc(firebaseDb, 'app_submissions', id), stripUndefined({ ...fields })),
+      );
+      recordFirebaseWrite('app_submissions', performance.now() - started);
     } catch (error) {
+      recordFirebaseError('app_submissions', 'update', error);
       handleFirestoreError(error, OperationType.UPDATE, path);
     }
   },
 
   async saveReport(report: AppReport): Promise<void> {
     const path = `reports/${report.id}`;
+    const started = performance.now();
     try {
       await setDoc(doc(firebaseDb, 'reports', report.id), stripUndefined({ ...report }));
+      recordFirebaseWrite('reports', performance.now() - started);
     } catch (error) {
+      recordFirebaseError('reports', 'write', error);
       handleFirestoreError(error, OperationType.WRITE, path);
     }
   },
 
   async addAuditLog(log: AuditLog): Promise<void> {
     const path = `auditLogs/${log.id}`;
+    const started = performance.now();
     try {
-      await setDoc(doc(firebaseDb, 'auditLogs', log.id), stripUndefined({ ...log }));
+      await withTokenRefreshRetry(() =>
+        setDoc(doc(firebaseDb, 'auditLogs', log.id), stripUndefined({ ...log })),
+      );
+      recordFirebaseWrite('auditLogs', performance.now() - started);
     } catch (error) {
+      recordFirebaseError('auditLogs', 'create', error);
       handleFirestoreError(error, OperationType.CREATE, path);
     }
   },

@@ -15,6 +15,7 @@ import {
   Flag,
   AlertTriangle,
   Download,
+  Edit3,
   GitCompareArrows,
   Share2,
   X,
@@ -29,6 +30,8 @@ import { recordRecentlyViewed } from '../utils/userPreferences';
 import { AppIconTile } from '../components/apps/AppIconTile';
 import { SmartMediaImage, type DetectedOrientation } from '../components/apps/SmartMediaImage';
 import { ReportModal } from '../components/common/ReportModal';
+import { QuickAddAppModal } from '../components/admin/QuickAddAppModal';
+import { DeveloperAppEditorModal } from '../components/developer/DeveloperAppEditorModal';
 
 export function AppDetailsPage() {
   const { slug } = useParams();
@@ -44,6 +47,9 @@ export function AppDetailsPage() {
     submitReview,
     replyToReview,
     featureFlags,
+    submitNewApp,
+    updateAppAdmin,
+    editOrResubmitAppDev,
   } = useStore();
   const { user } = useAuth();
   const { notify } = useToast();
@@ -53,6 +59,7 @@ export function AppDetailsPage() {
   const [reviewError, setReviewError] = useState<string | null>(null);
   const [copiedHash, setCopiedHash] = useState(false);
   const [reportOpen, setReportOpen] = useState(false);
+  const [editOpen, setEditOpen] = useState(false);
   const [sourceExpanded, setSourceExpanded] = useState(false);
   const [aboutExpanded, setAboutExpanded] = useState(false);
   const [activeDot, setActiveDot] = useState(0);
@@ -223,6 +230,18 @@ export function AppDetailsPage() {
         </button>
 
         <div className="flex items-center gap-1.5 sm:gap-2">
+          {canReply && (
+            <button
+              type="button"
+              aria-label={`Edit ${app.name}`}
+              title="Edit this app listing"
+              onClick={() => setEditOpen(true)}
+              className="h-8.5 sm:h-10 px-3 sm:px-3.5 rounded-full glass-subtle border border-[#F4CF6A]/35 text-[#F4CF6A] hover:bg-[#D9A438]/15 hover:border-[#F4CF6A]/60 flex items-center gap-1.5 text-xs font-semibold transition-colors"
+            >
+              <Edit3 className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">Edit App</span>
+            </button>
+          )}
           {featureFlags.appComparison && (
             <Link
               to={`/compare?apps=${encodeURIComponent(app.id)}`}
@@ -852,6 +871,29 @@ export function AppDetailsPage() {
       )}
 
       <ReportModal app={app} open={reportOpen} onClose={() => setReportOpen(false)} />
+
+      {user?.role === 'admin' ? (
+        <QuickAddAppModal
+          open={editOpen}
+          editingApp={app}
+          onClose={() => setEditOpen(false)}
+          onCreate={(input) => submitNewApp(input)}
+          onUpdate={(appId, input) => updateAppAdmin(appId, input)}
+          onUpdated={(updatedApp) => {
+            if (updatedApp.slug && updatedApp.slug !== slug) {
+              navigate(`/apps/${updatedApp.slug}`, { replace: true });
+            }
+          }}
+        />
+      ) : (
+        <DeveloperAppEditorModal
+          app={editOpen && canReply ? app : null}
+          isAdmin={false}
+          onClose={() => setEditOpen(false)}
+          onSave={editOrResubmitAppDev}
+          onSuccess={(msg) => notify(msg, 'success')}
+        />
+      )}
     </div>
   );
 }
